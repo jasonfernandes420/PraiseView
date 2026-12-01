@@ -2070,6 +2070,31 @@ public class MainController {
         }
 
         String type = item.getType();
+        if ("IMAGE".equals(type) || "VIDEO".equals(type)) {
+            // Browser projections do not render library media files yet. Keep the live source
+            // visible by itself until browser media playback is implemented.
+            liveTextContentContainer.setVisible(false);
+            liveTextContentContainer.setManaged(false);
+            liveThemeBackgroundImageView.setVisible(false);
+            liveThemeBackgroundImageView.setManaged(false);
+            liveThemeBackgroundMediaView.setVisible(false);
+            liveThemeBackgroundMediaView.setManaged(false);
+            livePreviewPane.setStyle("-fx-background-color: black;");
+            livePreviewThemeHiddenByBlackout = true;
+            if (stageViewTitle != null) {
+                stageViewTitle.setText("");
+                stageViewTitle.setVisible(false);
+                stageViewTitle.setManaged(false);
+            }
+            updateBrowserStageFrame(config);
+            if (config.getSourceType() == ProjectionOutputConfig.SourceType.NONE && livePreviewText != null) {
+                liveTextContentContainer.setVisible(true);
+                liveTextContentContainer.setManaged(true);
+                livePreviewText.getChildren().setAll(new Text("Select a live video source to show video while media slides are selected."));
+            }
+            return;
+        }
+
         if (!List.of("SONG", "PRAYER", "TEXT", "ANNOUNCEMENT").contains(type)) {
             liveTextContentContainer.setVisible(true);
             liveTextContentContainer.setManaged(true);
@@ -2124,12 +2149,21 @@ public class MainController {
     private void updateBrowserStageFrame(ProjectionOutputConfig config) {
         if (config == null || livePreviewPane == null || liveItemImageView == null
                 || config.isBlankOnConnect()) return;
+        ProjectionController projectedOutput = PraiseViewApp.getProjectionController();
+        Projectable currentItem = projectedOutput == null ? null : projectedOutput.getCurrentProjectedItem();
+        if (currentItem == null && getCurrentQueueIndex() >= 0 && getCurrentQueueIndex() < serviceQueue.size()) {
+            currentItem = serviceQueue.get(getCurrentQueueIndex()).getContent();
+        }
+        boolean mediaFallback = currentItem != null
+                && ("IMAGE".equals(currentItem.getType()) || "VIDEO".equals(currentItem.getType()));
+        double previewOpacity = stageBlackoutActive || stageClearActive || mediaFallback
+                ? 1.0 : config.getVideoOpacity();
         BrowserProjectionServer selectedServer = BrowserProjectionServer.get(config.getId());
         long frameTimestamp = selectedServer == null ? 0 : selectedServer.getCurrentVideoFrameTimestamp();
         if (Objects.equals(browserStageFrameOutputId, config.getId())
                 && frameTimestamp > 0 && frameTimestamp == browserStageFrameTimestamp
                 && liveItemImageView.isVisible()) {
-            liveItemImageView.setOpacity(stageBlackoutActive || stageClearActive ? 1.0 : config.getVideoOpacity());
+            liveItemImageView.setOpacity(previewOpacity);
             return;
         }
         byte[] cameraFrame = selectedServer == null ? null : selectedServer.getCurrentVideoFrame();
@@ -2139,7 +2173,7 @@ public class MainController {
                         Math.max(1, livePreviewPane.getWidth()), Math.max(1, livePreviewPane.getHeight()),
                         false, true);
                 liveItemImageView.setImage(frameImage);
-                liveItemImageView.setOpacity(stageBlackoutActive || stageClearActive ? 1.0 : config.getVideoOpacity());
+                liveItemImageView.setOpacity(previewOpacity);
                 liveItemImageView.setVisible(true);
                 liveItemImageView.setManaged(true);
                 liveItemImageView.toFront();
