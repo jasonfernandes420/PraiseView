@@ -53,8 +53,7 @@ class MainControllerIntegrationTest {
             assertFalse(controller.getAvailableThemes().isEmpty());
 
             Label status = robot.lookup("#projectionScreenStatusLabel").queryAs(Label.class);
-            assertTrue(status.getText().equals("Projection screen available")
-                    || status.getText().equals("No projection screen detected"));
+            assertEquals("No projection selected · Disconnected", status.getText());
         });
     }
 
