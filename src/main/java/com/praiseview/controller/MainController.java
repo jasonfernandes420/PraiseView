@@ -4,11 +4,21 @@ import com.praiseview.PraiseViewApp;
 import com.praiseview.db.DatabaseService;
 import com.praiseview.model.*;
 import com.praiseview.service.JsonService;
+import com.praiseview.service.ProjectionConfigurationService;
+import com.praiseview.service.BrowserProjectionServer;
 import com.praiseview.service.PhoneRemoteServer;
+import com.praiseview.service.VideoInputDiscovery;
+import com.praiseview.service.VideoInputCaptureService;
+import com.praiseview.service.YouTubeStreamingService;
+import com.praiseview.service.AudioInputDiscovery;
+import com.praiseview.service.FirstRunLibraryImportService;
+import com.praiseview.service.SongMeaningSearchService;
 import com.praiseview.service.UpdateService;
 import com.praiseview.util.AppLogger;
 import com.praiseview.util.PowerAwakeService;
 import javafx.application.Platform;
+import javafx.animation.KeyFrame;
+import javafx.animation.Timeline;
 import javafx.collections.FXCollections;
 import javafx.collections.ListChangeListener;
 import javafx.collections.ObservableList;
@@ -24,8 +34,11 @@ import javafx.scene.control.*;
 import javafx.scene.image.Image;
 import javafx.scene.image.ImageView;
 import javafx.scene.image.WritableImage;
+import javafx.scene.SnapshotParameters;
+import javafx.scene.transform.Scale;
 import javafx.scene.input.*;
 import javafx.scene.layout.HBox;
+import javafx.scene.layout.GridPane;
 import javafx.scene.layout.Region;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
@@ -56,11 +69,14 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.*;
+import java.security.SecureRandom;
 import java.util.stream.Collectors;
 
 public class MainController {
 
     private static final Logger log = LogManager.getLogger(MainController.class);
+    // Re-enable after reducing the JavaFX snapshot and encoder load.
+    private static final boolean YOUTUBE_STREAMING_ENABLED = false;
     // Left: Service Planner
     @FXML private ListView<ServiceItem> servicePlannerList;
     @FXML private Button editSongButton;
@@ -72,6 +88,7 @@ public class MainController {
     // FXML elements for mirroring projection content
     @FXML private VBox liveTextContentContainer;
     @FXML private Label stageViewTitle;
+    @FXML private Label stageViewHeading;
     @FXML private TextFlow livePreviewText;
     @FXML private ImageView liveItemImageView; // Renamed from liveImageView
     @FXML private MediaView liveItemMediaView; // Renamed from liveMediaView
@@ -98,6 +115,24 @@ public class MainController {
 
     // Right: Theme Editor
     @FXML private ListView<Theme> themeListView; // New FXML element for theme list
+    @FXML private Button addThemeButton;
+    @FXML private Button editThemeButton;
+    @FXML private Button deleteThemeButton;
+    @FXML private ListView<ProjectionOutputConfig> projectionOutputList;
+    @FXML private Label projectionManagerStatusLabel;
+    @FXML private VBox browserViewerDetailsPane;
+    @FXML private TextArea browserViewerUrlArea;
+    @FXML private Slider browserVideoOpacitySlider;
+    @FXML private Slider browserTextOpacitySlider;
+    @FXML private Button pairPhoneVideoButton;
+    @FXML private TextField youtubeServerUrlField;
+    @FXML private PasswordField youtubeStreamKeyField;
+    @FXML private ComboBox<AudioInputDiscovery.AudioInput> youtubeAudioInputCombo;
+    @FXML private ComboBox<StreamVideoMode> youtubeQualityCombo;
+    @FXML private ComboBox<Integer> youtubeFrameRateCombo;
+    @FXML private Label youtubeStreamStatusLabel;
+    @FXML private Button startYoutubeStreamButton;
+    @FXML private Button stopYoutubeStreamButton;
     @FXML private ComboBox<Theme> themeSelectionCombo; // New FXML element for theme dropdown
     @FXML private Button minimizeThemesButton; // New FXML element for minimize button
     @FXML private VBox themesPanel; // New FXML element for themes panel
@@ -110,6 +145,8 @@ public class MainController {
     // Bottom: Library
     @FXML private ListView<Song> songLibraryList;
     @FXML private TextField searchField;
+    @FXML private ToggleButton meaningSearchToggle;
+    @FXML private Label songSearchStatusLabel;
     @FXML private Button addSongButton;
      
     // Song categories
@@ -142,14 +179,32 @@ public class MainController {
 
     private MediaPlayer liveItemMediaPlayer; // For video playback in the live preview (content item)
     private MediaPlayer liveThemeBackgroundMediaPlayer; // For video playback in the live preview (theme background)
+    private boolean syncingBrowserOpacityControls;
+
+    private enum StreamVideoMode {
+        SD_480("480p", 854, 480), HD_720("720p", 1280, 720), FULL_HD_1080("1080p", 1920, 1080);
+        private final String label;
+        private final int width;
+        private final int height;
+        StreamVideoMode(String label, int width, int height) { this.label = label; this.width = width; this.height = height; }
+        int width() { return width; }
+        int height() { return height; }
+        @Override public String toString() { return label; }
+    }
 
 
     private DatabaseService dbService = new DatabaseService();
     private JsonService jsonService = new JsonService();
+    private final ProjectionConfigurationService projectionConfigurationService = new ProjectionConfigurationService();
     private UpdateService updateService; // Declare UpdateService
 
     private ObservableList<Song> allSongs = FXCollections.observableArrayList();
     private FilteredList<Song> filteredSongs;
+    private final ObservableList<Song> meaningSearchResults = FXCollections.observableArrayList();
+    private final SongMeaningSearchService songMeaningSearchService = new SongMeaningSearchService();
+    private String selectedSongCategory;
+    private final Map<String, Integer> meaningMatchScores = new HashMap<>();
+    private final Map<String, String> meaningMatchExplanations = new HashMap<>();
     private ObservableList<ServiceItem> serviceQueue = FXCollections.observableArrayList();
     private ObservableList<Prayer> allPrayers = FXCollections.observableArrayList();
     private ObservableList<TextSlide> allTexts = FXCollections.observableArrayList(); // New ObservableList for Texts
@@ -162,11 +217,22 @@ public class MainController {
     // Theme Management
     @Getter
     private ObservableList<Theme> availableThemes = FXCollections.observableArrayList();
+    private final ObservableList<ProjectionOutputConfig> projectionOutputConfigs = FXCollections.observableArrayList();
+    private final Set<String> activeProjectionConnections = new HashSet<>();
     private static Path THEMES_FILE_PATH; // Changed to Path
     @Getter
     @Setter
-    private Theme currentActiveTheme; // The theme currently applied to projection and preview
+    private Theme currentActiveTheme; // The theme selected in the main Theme Selector
     private boolean livePreviewThemeHiddenByBlackout = false; // Track if preview theme was hidden by blackout
+    private String livePreviewBackgroundSignature = "";
+    private boolean stageBlackoutActive = false;
+    private boolean stageClearActive = false;
+    private Timeline browserViewerStatusTimeline;
+    private Timeline browserStageFrameTimeline;
+    private String browserStageFrameOutputId = "";
+    private long browserStageFrameTimestamp;
+    private String youtubeStatusProjectionId = "";
+    private String youtubeStatusMessage = "";
     
     // For theme pane minimize/restore state
     private double themesPanelWidth = 240; // Default width when visible
@@ -234,20 +300,20 @@ public class MainController {
 
         refreshProjectionScreenStatus();
         Screen.getScreens().addListener((ListChangeListener<Screen>) change ->
-                Platform.runLater(this::refreshProjectionScreenStatus));
+                Platform.runLater(() -> {
+                    refreshProjectionScreenStatus();
+                    if (projectionOutputList != null) projectionOutputList.refresh();
+                    updateProjectionOutputPaneStatus();
+                }));
 
         initializeThemesPath(); // Initialize themes path first
         loadSongs();
         loadPrayers();
         loadTexts(); // Load texts on startup
         loadThemes(); // Load themes on startup
+        loadProjectionConfigurations();
 
-        // Force re-apply background after full layout
-        Platform.runLater(() -> Platform.runLater(() -> {  // Double runLater for safety
-            if (currentActiveTheme != null) {
-                applyThemeBackgroundToLivePreview(currentActiveTheme);
-            }
-        }));
+        Platform.runLater(this::updateCenterPreview);
         debugBackgroundImage();
 
         // Initialize UpdateService
@@ -265,13 +331,32 @@ public class MainController {
         // Setup Song Library with Search
         filteredSongs = new FilteredList<>(allSongs, p -> true);
         songLibraryList.setItems(filteredSongs);
+        songLibraryList.setCellFactory(list -> new ListCell<>() {
+            @Override protected void updateItem(Song song, boolean empty) {
+                super.updateItem(song, empty);
+                if (empty || song == null) {
+                    setText(null);
+                    setGraphic(null);
+                } else if (meaningSearchToggle != null && meaningSearchToggle.isSelected()) {
+                    Label title = new Label(Objects.toString(song.getTitle(), "Untitled") + "   ·   "
+                            + meaningMatchScores.getOrDefault(song.getId(), 0) + "% match");
+                    Label reason = new Label(meaningMatchExplanations.getOrDefault(song.getId(), ""));
+                    reason.setStyle("-fx-font-size: 10px; -fx-text-fill: #666;");
+                    reason.setMaxWidth(Double.MAX_VALUE);
+                    setText(null);
+                    setGraphic(new VBox(2, title, reason));
+                } else {
+                    setGraphic(null);
+                    setText(Objects.toString(song.getTitle(), "Untitled"));
+                }
+            }
+        });
 
-        searchField.textProperty().addListener((obs, old, newVal) -> filteredSongs.setPredicate(song -> {
-            if (newVal == null || newVal.isEmpty()) return true;
-            String lower = newVal.toLowerCase();
-            return song.getTitle().toLowerCase().contains(lower) ||
-                    (song.getCategory() != null && song.getCategory().toLowerCase().contains(lower));
-        }));
+        searchField.textProperty().addListener((obs, old, newVal) -> refreshSongSearch());
+        meaningSearchToggle.selectedProperty().addListener((obs, old, selected) -> {
+            searchField.setPromptText(selected ? "Search a topic or meaning..." : "Search songs...");
+            refreshSongSearch();
+        });
 
         // Setup Song Categories
         initializeSongCategories();
@@ -288,60 +373,16 @@ public class MainController {
                     }
 
                     String selectedCategory = newItem.getValue();
-
-                    filteredSongs.setPredicate(song -> {
-
-                        String lower = searchField.getText() != null
-                                ? searchField.getText().toLowerCase()
-                                : "";
-
-                        boolean categoryMatch;
-
-                        if ("[All Songs]".equals(selectedCategory)) {
-
-                            categoryMatch = true;
-
-                        } else if ("Others".equals(selectedCategory)) {
-
-                            categoryMatch = song.getCategory() == null
-                                    || song.getCategory().trim().isEmpty();
-
-                        } else {
-
-                            categoryMatch = false;
-
-                            if (song.getCategory() != null) {
-
-                                for (String cat : song.getCategory().split(",")) {
-
-                                    if (cat.trim().equals(selectedCategory)) {
-                                        categoryMatch = true;
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-
-                        if (lower.isEmpty()) {
-                            return categoryMatch;
-                        }
-
-                        return categoryMatch &&
-                                (song.getTitle().toLowerCase().contains(lower)
-                                        || (song.getCategory() != null
-                                        && song.getCategory().toLowerCase().contains(lower)));
-                    });
+                    selectedSongCategory = selectedCategory;
+                    refreshSongSearch();
                 });
          
         clearCategoryFilterButton.setOnAction(e -> {
+            selectedSongCategory = null;
             songCategoryList.getSelectionModel().clearSelection();
-            filteredSongs.setPredicate(song -> {
-                if (searchField.getText() == null || searchField.getText().isEmpty()) return true;
-                String lower = searchField.getText().toLowerCase();
-                return song.getTitle().toLowerCase().contains(lower) ||
-                        (song.getCategory() != null && song.getCategory().toLowerCase().contains(lower));
-            });
+            refreshSongSearch();
         });
+        refreshSongSearch();
 
         // Setup Service Planner
         servicePlannerList.setItems(serviceQueue);
@@ -540,7 +581,110 @@ public class MainController {
             });
 
             themeListView.setOnMouseClicked(this::handleThemeSelection);
+            themeListView.getSelectionModel().selectedItemProperty().addListener((obs, oldTheme, newTheme) -> {
+                boolean selected = newTheme != null;
+                if (editThemeButton != null) editThemeButton.setDisable(!selected || isProtectedTheme(newTheme));
+                if (deleteThemeButton != null) deleteThemeButton.setDisable(!selected || availableThemes.size() <= 1 || isProtectedTheme(newTheme));
+            });
         }
+
+        if (projectionOutputList != null) {
+            projectionOutputList.setItems(projectionOutputConfigs);
+            projectionOutputList.setCellFactory(list -> new ListCell<>() {
+                @Override
+                protected void updateItem(ProjectionOutputConfig config, boolean empty) {
+                    super.updateItem(config, empty);
+                    if (empty || config == null) {
+                        setText(null);
+                    } else {
+                        String state;
+                        if (config.getMode() == ProjectionOutputConfig.Mode.STAGE_EXTENSION) {
+                            state = PraiseViewApp.isStageExtensionConnected(config.getId()) ? "Connected"
+                                    : PraiseViewApp.isDisplayAvailable(config.getDisplayId()) ? "Disconnected" : "Display unavailable";
+                        } else {
+                            BrowserProjectionServer server = BrowserProjectionServer.get(config.getId());
+                            state = server == null ? "Browser viewer not running"
+                                    : "Browser viewer active · " + server.getViewerCount() + " viewers";
+                        }
+                        setText(config.getName() + "  ·  " +
+                                (config.getMode() == ProjectionOutputConfig.Mode.STAGE_EXTENSION ? "Stage Extension" : "Browser Video") +
+                                "  ·  " + state + (config.isBlankOnConnect() ? "  ·  Starts blank" : ""));
+                    }
+                }
+            });
+            projectionOutputList.getSelectionModel().selectedItemProperty().addListener((obs, oldValue, newValue) -> {
+                boolean stoppedStream = oldValue != null && !Objects.equals(oldValue, newValue)
+                        && YouTubeStreamingService.isStreaming(oldValue.getId());
+                if (stoppedStream) YouTubeStreamingService.stop(oldValue.getId());
+                updateProjectionOutputPaneStatus();
+                refreshProjectionScreenStatus();
+                updateStageViewHeading();
+                updateCenterPreview();
+                if (stoppedStream && projectionManagerStatusLabel != null) {
+                    projectionManagerStatusLabel.setText("YouTube stream stopped because the selected projection changed.");
+                }
+            });
+            browserViewerStatusTimeline = new Timeline(new KeyFrame(Duration.seconds(1), event -> {
+                ProjectionOutputConfig selected = selectedProjectionOutput();
+                if (selected != null && selected.getMode() == ProjectionOutputConfig.Mode.BROWSER_VIDEO
+                        && BrowserProjectionServer.isRunning(selected.getId())) {
+                    updateProjectionOutputPaneStatus();
+                    refreshProjectionScreenStatus();
+                    projectionOutputList.refresh();
+                }
+            }));
+            browserViewerStatusTimeline.setCycleCount(Timeline.INDEFINITE);
+            browserViewerStatusTimeline.play();
+            browserStageFrameTimeline = new Timeline(new KeyFrame(Duration.millis(33), event -> {
+                ProjectionOutputConfig selected = selectedProjectionOutput();
+                if (selected != null && selected.getMode() == ProjectionOutputConfig.Mode.BROWSER_VIDEO) {
+                    updateBrowserStageFrame(selected);
+                    if (YOUTUBE_STREAMING_ENABLED && YouTubeStreamingService.isStreaming(selected.getId()) && livePreviewPane != null) {
+                        double sourceWidth = Math.max(1, livePreviewPane.getWidth());
+                        double sourceHeight = Math.max(1, livePreviewPane.getHeight());
+                        StreamVideoMode streamMode = youtubeQualityCombo == null || youtubeQualityCombo.getValue() == null
+                                ? StreamVideoMode.HD_720 : youtubeQualityCombo.getValue();
+                        double renderScale = Math.min((double) streamMode.width() / sourceWidth,
+                                (double) streamMode.height() / sourceHeight);
+                        SnapshotParameters parameters = new SnapshotParameters();
+                        parameters.setTransform(new Scale(renderScale, renderScale));
+                        WritableImage streamFrame = livePreviewPane.snapshot(parameters, null);
+                        YouTubeStreamingService.submitFrame(selected.getId(), streamFrame);
+                    }
+                }
+            }));
+            browserStageFrameTimeline.setCycleCount(Timeline.INDEFINITE);
+            browserStageFrameTimeline.play();
+        }
+
+        if (browserVideoOpacitySlider != null && browserTextOpacitySlider != null) {
+            javafx.beans.value.ChangeListener<Number> opacityListener = (obs, oldValue, newValue) -> {
+                if (syncingBrowserOpacityControls) return;
+                ProjectionOutputConfig selected = selectedProjectionOutput();
+                if (selected == null || selected.getMode() != ProjectionOutputConfig.Mode.BROWSER_VIDEO) return;
+                selected.setVideoOpacity(browserVideoOpacitySlider.getValue());
+                selected.setTextOpacity(browserTextOpacitySlider.getValue());
+                publishBrowserProjectionStates();
+            };
+            browserVideoOpacitySlider.valueProperty().addListener(opacityListener);
+            browserTextOpacitySlider.valueProperty().addListener(opacityListener);
+            javafx.event.EventHandler<javafx.scene.input.MouseEvent> persistOpacity = event -> persistProjectionConfigurations();
+            browserVideoOpacitySlider.setOnMouseReleased(persistOpacity);
+            browserTextOpacitySlider.setOnMouseReleased(persistOpacity);
+            browserVideoOpacitySlider.setOnKeyReleased(event -> persistProjectionConfigurations());
+            browserTextOpacitySlider.setOnKeyReleased(event -> persistProjectionConfigurations());
+        }
+
+        if (youtubeServerUrlField != null) youtubeServerUrlField.setText("rtmp://a.rtmp.youtube.com/live2");
+        if (youtubeQualityCombo != null) {
+            youtubeQualityCombo.setItems(FXCollections.observableArrayList(StreamVideoMode.values()));
+            youtubeQualityCombo.setValue(StreamVideoMode.HD_720);
+        }
+        if (youtubeFrameRateCombo != null) {
+            youtubeFrameRateCombo.setItems(FXCollections.observableArrayList(15, 24, 30));
+            youtubeFrameRateCombo.setValue(15);
+        }
+        refreshYoutubeAudioInputs();
 
         // Theme Selection Dropdown Setup
         if (themeSelectionCombo != null) {
@@ -590,24 +734,91 @@ public class MainController {
 
 
         AppLogger.log("MainController: currentSubItemList (after setup): " + (currentSubItemList != null ? "NOT NULL" : "NULL"));
+        Platform.runLater(this::promptFirstRunLibraryImport);
     }
 
-    /**
-     * Shows whether JavaFX can see a separate display for the live projection.
-     */
-    private void refreshProjectionScreenStatus() {
-        boolean available = PraiseViewApp.isExtendedScreenAvailable();
+    private void promptFirstRunLibraryImport() {
+        FirstRunLibraryImportService importer = new FirstRunLibraryImportService();
+        if (!importer.shouldPrompt()) return;
 
-        if (available) {
-            projectionScreenStatusLight.setStyle(
-                    "-fx-background-color: #22c55e; -fx-background-radius: 50%; " +
-                    "-fx-effect: dropshadow(gaussian, rgba(34, 197, 94, 0.7), 7, 0.3, 0, 0);");
-            projectionScreenStatusLabel.setText("Projection screen available");
+        Alert prompt = new Alert(Alert.AlertType.CONFIRMATION);
+        prompt.setTitle("Import Starter Libraries");
+        prompt.setHeaderText("Import the PraiseView song and prayer libraries?");
+        prompt.setContentText("PraiseView can import Joyful Celebration songs and the prayer collection from GitHub. "
+                + "This is a one-time import for this Windows user profile. Existing matching items will be skipped.");
+        prompt.getButtonTypes().setAll(new ButtonType("Import Libraries", ButtonBar.ButtonData.YES),
+                new ButtonType("Not Now", ButtonBar.ButtonData.NO));
+        if (scene != null && scene.getWindow() != null) prompt.initOwner(scene.getWindow());
+
+        Optional<ButtonType> choice = prompt.showAndWait();
+        if (choice.isEmpty() || choice.get().getButtonData() != ButtonBar.ButtonData.YES) {
+            try { importer.markSkipped(); }
+            catch (IOException e) { AppLogger.log("Could not save starter-library prompt choice: " + e.getMessage()); }
+            return;
+        }
+
+        Set<String> existingSongIds = allSongs.stream().map(Song::getId).filter(Objects::nonNull).collect(Collectors.toSet());
+        Set<String> existingPrayerIds = allPrayers.stream().map(Prayer::getId).filter(Objects::nonNull).collect(Collectors.toSet());
+        Alert progress = new Alert(Alert.AlertType.INFORMATION);
+        progress.setTitle("Importing Starter Libraries");
+        progress.setHeaderText("Importing songs and prayers");
+        progress.setContentText("Downloading the library files from GitHub. You can close this window while the import continues.");
+        progress.getButtonTypes().setAll(new ButtonType("Close", ButtonBar.ButtonData.CANCEL_CLOSE));
+        progress.initModality(javafx.stage.Modality.NONE);
+        if (scene != null && scene.getWindow() != null) progress.initOwner(scene.getWindow());
+        progress.show();
+
+        java.util.concurrent.CompletableFuture
+                .supplyAsync(() -> importer.importMissing(dbService, existingSongIds, existingPrayerIds))
+                .whenComplete((result, failure) -> Platform.runLater(() -> {
+                    progress.close();
+                    if (failure != null) {
+                        showProjectionMessage(Alert.AlertType.ERROR,
+                                "The starter libraries could not be imported. PraiseView will offer the import again next time.\n\n"
+                                        + (failure.getMessage() == null ? failure.getClass().getSimpleName() : failure.getMessage()));
+                        return;
+                    }
+                    loadSongs();
+                    loadPrayers();
+                    initializeSongCategories();
+                    String summary = "Imported " + result.importedSongs() + " songs and " + result.importedPrayers() + " prayers.";
+                    if (!result.errors().isEmpty()) {
+                        summary += "\n\nSome files could not be imported:\n" + String.join("\n", result.errors())
+                                + "\n\nPraiseView will offer the remaining import again next time.";
+                    } else {
+                        summary += "\nExisting matching items were skipped.";
+                    }
+                    showProjectionMessage(result.errors().isEmpty() ? Alert.AlertType.INFORMATION : Alert.AlertType.WARNING,
+                            summary);
+                }));
+    }
+
+    private void refreshProjectionScreenStatus() {
+        if (projectionScreenStatusLight == null || projectionScreenStatusLabel == null) return;
+        ProjectionOutputConfig selected = selectedProjectionOutput();
+        boolean connected = selected != null && (selected.getMode() == ProjectionOutputConfig.Mode.STAGE_EXTENSION
+                ? PraiseViewApp.isStageExtensionConnected(selected.getId())
+                : BrowserProjectionServer.isRunning(selected.getId()));
+        boolean displayUnavailable = selected != null
+                && selected.getMode() == ProjectionOutputConfig.Mode.STAGE_EXTENSION
+                && !PraiseViewApp.isDisplayAvailable(selected.getDisplayId());
+
+        String color = connected ? "#16a34a" : "#dc2626";
+        String glow = connected ? "rgba(22, 163, 74, 0.7)" : "rgba(220, 38, 38, 0.65)";
+        projectionScreenStatusLight.setStyle("-fx-background-color: " + color + "; -fx-background-radius: 50%; "
+                + "-fx-effect: dropshadow(gaussian, " + glow + ", 7, 0.3, 0, 0);");
+        projectionScreenStatusLabel.setStyle("-fx-font-size: 11px; -fx-text-fill: " + color + ";");
+
+        if (selected == null) {
+            projectionScreenStatusLabel.setText("No projection selected · Disconnected");
+        } else if (connected) {
+            String mode = selected.getMode() == ProjectionOutputConfig.Mode.STAGE_EXTENSION
+                    ? "Stage Extension" : "Browser Video";
+            projectionScreenStatusLabel.setText(selected.getName() + " · " + mode + " · Connected");
+        } else if (displayUnavailable) {
+            projectionScreenStatusLabel.setText(selected.getName() + " · Display unavailable");
         } else {
-            projectionScreenStatusLight.setStyle(
-                    "-fx-background-color: #ef4444; -fx-background-radius: 50%; " +
-                    "-fx-effect: dropshadow(gaussian, rgba(239, 68, 68, 0.65), 7, 0.3, 0, 0);");
-            projectionScreenStatusLabel.setText("No projection screen detected");
+            projectionScreenStatusLabel.setText(selected.getName() + " · Disconnected");
         }
     }
 
@@ -629,7 +840,56 @@ public class MainController {
 
     private void loadSongs() {
         allSongs.setAll(dbService.loadAllSongs());
+        refreshSongSearch();
         songLibraryList.refresh();
+    }
+
+    private void refreshSongSearch() {
+        if (filteredSongs == null || searchField == null || songLibraryList == null) return;
+        String query = Objects.toString(searchField.getText(), "").trim();
+        boolean meaningMode = meaningSearchToggle != null && meaningSearchToggle.isSelected();
+
+        if (meaningMode) {
+            songLibraryList.setItems(meaningSearchResults);
+            meaningMatchScores.clear();
+            meaningMatchExplanations.clear();
+            if (selectedSongCategory == null) {
+                meaningSearchResults.clear();
+                songSearchStatusLabel.setText("Choose a category first. Select [All Songs] to search the full library.");
+            } else if (query.isEmpty()) {
+                meaningSearchResults.clear();
+                songSearchStatusLabel.setText("Enter a topic, theme, or idea to search this category.");
+            } else {
+                List<Song> categorySongs = allSongs.stream().filter(this::matchesSelectedSongCategory).toList();
+                List<SongMeaningSearchService.Match> matches = songMeaningSearchService.search(categorySongs, query);
+                meaningSearchResults.setAll(matches.stream().map(SongMeaningSearchService.Match::song).toList());
+                matches.forEach(match -> meaningMatchScores.put(match.song().getId(), match.score()));
+                matches.forEach(match -> meaningMatchExplanations.put(match.song().getId(), match.explanation()));
+                songLibraryList.refresh();
+                songSearchStatusLabel.setText(matches.size() + " matching song" + (matches.size() == 1 ? "" : "s")
+                        + " in " + selectedSongCategory + ". Scores show relative relevance, not probability.");
+            }
+            songLibraryList.refresh();
+            return;
+        }
+
+        songLibraryList.setItems(filteredSongs);
+        String lower = query.toLowerCase(Locale.ROOT);
+        filteredSongs.setPredicate(song -> matchesSelectedSongCategory(song)
+                && (lower.isEmpty() || Objects.toString(song.getTitle(), "").toLowerCase(Locale.ROOT).contains(lower)
+                || Objects.toString(song.getCategory(), "").toLowerCase(Locale.ROOT).contains(lower)));
+        songSearchStatusLabel.setText(selectedSongCategory == null
+                ? "Select a category, then choose Meaning to search by topic."
+                : "Category: " + selectedSongCategory + ". Choose Meaning to search lyrics by topic.");
+    }
+
+    private boolean matchesSelectedSongCategory(Song song) {
+        if (selectedSongCategory == null || "[All Songs]".equals(selectedSongCategory)) return true;
+        if ("Others".equals(selectedSongCategory))
+            return song.getCategory() == null || song.getCategory().trim().isEmpty();
+        if (song.getCategory() == null) return false;
+        return Arrays.stream(song.getCategory().split(","))
+                .map(String::trim).anyMatch(selectedSongCategory::equals);
     }
 
     private void loadTexts() {
@@ -1219,12 +1479,16 @@ public class MainController {
 
 
     private void startProjection() {
-        // Ensure the projection stage is open before attempting to project
-        PraiseViewApp.ensureProjectionStageOpen();
-
         if (serviceQueue.isEmpty()) {
             Alert alert = new Alert(Alert.AlertType.WARNING, "Please add items to the service order first.");
             alert.show();
+            return;
+        }
+        if (!PraiseViewApp.hasConnectedStageExtension() && !BrowserProjectionServer.isAnyRunning()) {
+            Alert alert = new Alert(Alert.AlertType.WARNING,
+                    "No projection output is connected. Connect a Stage Extension or Browser Video Projection in the Projection Controller first.");
+            alert.setHeaderText("Connect a projection output first");
+            alert.showAndWait();
             return;
         }
         if (getCurrentQueueIndex() == -1) setCurrentQueueIndex(0);
@@ -1236,18 +1500,17 @@ public class MainController {
         ProjectionController proj = PraiseViewApp.getProjectionController();
         if (proj != null) {
             proj.showItem(item.getContent(), getCurrentSubItemIndex());
-        }else{
-            AppLogger.log("ProjectionController is null after ensureProjectionStageOpen. Cannot show item.");
         }
+        stageBlackoutActive = false;
+        stageClearActive = false;
+        PraiseViewApp.broadcastStageItem(item.getContent(), getCurrentSubItemIndex());
+        publishBrowserProjectionStates();
         updateCenterPreview(); // Mirror the projection
         livePreviewPane.requestFocus(); // Ensure focus for arrow keys
         notifyPhoneRemoteStateChanged();
     }
 
     private void showCurrentItem() {
-        // Ensure the projection stage is open before attempting to project
-        PraiseViewApp.ensureProjectionStageOpen();
-
         if (getCurrentQueueIndex() < 0 || getCurrentQueueIndex() >= serviceQueue.size()) {
             clearScreen();
             return;
@@ -1261,9 +1524,11 @@ public class MainController {
         ProjectionController proj = PraiseViewApp.getProjectionController();
         if (proj != null) {
             proj.showItem(projectable, getCurrentSubItemIndex());
-        } else {
-            AppLogger.log("ProjectionController is null after ensureProjectionStageOpen. Cannot show item.");
         }
+        stageBlackoutActive = false;
+        stageClearActive = false;
+        PraiseViewApp.broadcastStageItem(projectable, getCurrentSubItemIndex());
+        publishBrowserProjectionStates();
         updateCenterPreview(); // Mirror the projection
         livePreviewPane.requestFocus(); // Ensure focus for arrow keys
         notifyPhoneRemoteStateChanged();
@@ -1333,10 +1598,19 @@ public class MainController {
     // This method now mirrors the projection screen
     private void updateCenterPreview() {
         AppLogger.log("MainController: updateCenterPreview called.");
+        ProjectionOutputConfig selectedOutput = selectedProjectionOutput();
+        Theme previewTheme = selectedOutput == null ? currentActiveTheme : availableThemes.stream()
+                .filter(theme -> Objects.equals(theme.getId(), selectedOutput.getThemeId()))
+                .findFirst().orElse(currentActiveTheme);
+        ProjectionController proj = selectedOutput != null
+                && selectedOutput.getMode() == ProjectionOutputConfig.Mode.STAGE_EXTENSION
+                ? PraiseViewApp.getStageExtensionController(selectedOutput.getId()) : null;
+        if (proj == null) proj = PraiseViewApp.getProjectionController();
         
         // --- Start: Clear and reset all content views and media players ---
         liveTextContentContainer.setVisible(false);
         liveTextContentContainer.setManaged(false);
+        liveTextContentContainer.setOpacity(1.0);
         liveItemImageView.setVisible(false);
         liveItemImageView.setManaged(false);
         liveItemImageView.setImage(null);
@@ -1364,27 +1638,53 @@ public class MainController {
             currentSubItemList.getItems().clear(); // Clear sub-item list by default // Renamed
         }
 
-        // Restore theme background if it was hidden by blackout
-        if (livePreviewThemeHiddenByBlackout && currentActiveTheme != null) {
-            // Clear the black background set by blackout
-            if (livePreviewPane != null) {
-                livePreviewPane.setStyle(""); // Clear inline styles
-            }
-            applyThemeBackgroundToLivePreview(currentActiveTheme);
-            livePreviewThemeHiddenByBlackout = false; // Clear flag
+        if (stageBlackoutActive && selectedOutput != null
+                && selectedOutput.getMode() == ProjectionOutputConfig.Mode.BROWSER_VIDEO
+                && !selectedOutput.isBlankOnConnect()) {
+            renderBrowserProjectionPreview(previewTheme, selectedOutput);
+            return;
         }
 
-        ProjectionController proj = PraiseViewApp.getProjectionController();
+        if (stageBlackoutActive || (selectedOutput != null && selectedOutput.isBlankOnConnect())) {
+            livePreviewPane.setStyle("-fx-background-color: black;");
+            liveThemeBackgroundImageView.setVisible(false);
+            liveThemeBackgroundImageView.setManaged(false);
+            liveThemeBackgroundMediaView.setVisible(false);
+            liveThemeBackgroundMediaView.setManaged(false);
+            stageViewTitle.setText("");
+            stageViewTitle.setVisible(false);
+            stageViewTitle.setManaged(false);
+            livePreviewThemeHiddenByBlackout = true;
+            return;
+        }
+
+        if (previewTheme != null) {
+            String backgroundSignature = getPreviewBackgroundSignature(previewTheme);
+            if (livePreviewThemeHiddenByBlackout || !backgroundSignature.equals(livePreviewBackgroundSignature)) {
+                livePreviewPane.setStyle("");
+                applyThemeBackgroundToLivePreview(previewTheme);
+                livePreviewBackgroundSignature = backgroundSignature;
+            }
+        }
+        livePreviewThemeHiddenByBlackout = false;
+
+        if (selectedOutput != null && selectedOutput.getMode() == ProjectionOutputConfig.Mode.BROWSER_VIDEO) {
+            renderBrowserProjectionPreview(previewTheme, selectedOutput);
+            return;
+        }
+
         if (proj == null) {
             AppLogger.log("MainController: ProjectionController is null.");
             stageViewTitle.setText(""); // Clear title even if no item
             stageViewTitle.setVisible(false); // Ensure title is hidden if no projection
+            showLivePreviewLogo();
             return;
         }
         if (proj.getCurrentProjectedItem() == null) {
             AppLogger.log("MainController: No item currently projected.");
             stageViewTitle.setText(""); // Clear title even if no item
             stageViewTitle.setVisible(false); // Ensure title is hidden if no projection
+            if (!stageClearActive) showLivePreviewLogo();
             return;
         }
 
@@ -1404,7 +1704,7 @@ public class MainController {
         AppLogger.log("MainController: Projection dimensions - Width: " + projectionWidth + ", Height: " + projectionHeight + ", Aspect Ratio: " + projectionAspectRatio);
 
         // Set title visibility based on theme or title slide mode
-        if (currentActiveTheme != null && (currentActiveTheme.isShowTitle() || proj.isCurrentSongTitleSlide())) {
+        if (previewTheme != null && (previewTheme.isShowTitle() || proj.isCurrentSongTitleSlide())) {
             stageViewTitle.setText(displayedTitle);
             stageViewTitle.setVisible(true);
             stageViewTitle.setManaged(true);
@@ -1412,13 +1712,13 @@ public class MainController {
             // Use actual projection dimensions for scaling
             double previewWidth = livePreviewPane.getWidth();
             double scaleFactor = previewWidth / projectionWidth;
-            double previewFontSize = currentActiveTheme.getTitleFontSize() * scaleFactor;
+            double previewFontSize = previewTheme.getTitleFontSize() * scaleFactor;
 
             stageViewTitle.setStyle(String.format(
                     "-fx-font-family: '%s'; -fx-font-size: %.1fpx; -fx-text-fill: %s;",
-                    currentActiveTheme.getTitleFontFamily(),
+                    previewTheme.getTitleFontFamily(),
                     previewFontSize,
-                    currentActiveTheme.getTitleTextColor()
+                    previewTheme.getTitleTextColor()
             ));
         } else {
             stageViewTitle.setText("");
@@ -1469,34 +1769,33 @@ public class MainController {
                     Text mainText = new Text(displayedContent);
                     // Set fill color using theme's text color
                     try {
-                        // Ensure currentActiveTheme is not null here
-                        if (currentActiveTheme != null) {
-                            mainText.setFill(Color.web(currentActiveTheme.getTextColor()));
+                        if (previewTheme != null) {
+                            mainText.setFill(Color.web(previewTheme.getTextColor()));
                         } else {
-                            AppLogger.log("CRITICAL: currentActiveTheme is NULL in updateCenterPreview. Falling back to WHITE.");
+                            AppLogger.log("CRITICAL: previewTheme is NULL in updateCenterPreview. Falling back to WHITE.");
                             mainText.setFill(Color.WHITE); // Fallback
                         }
                     } catch (IllegalArgumentException e) {
-                        AppLogger.log("Invalid text color in active theme: '" + (currentActiveTheme != null ? currentActiveTheme.getTextColor() : "NULL THEME") + "'. Falling back to WHITE. Error: " + e.getMessage());
+                        AppLogger.log("Invalid text color in preview theme: '" + (previewTheme != null ? previewTheme.getTextColor() : "NULL THEME") + "'. Falling back to WHITE. Error: " + e.getMessage());
                         mainText.setFill(Color.WHITE); // Fallback
                     }
 
                     // Scale text based on actual projection dimensions
                     double previewWidth = livePreviewPane.getWidth();
                     double scaleFactor = previewWidth / projectionWidth;
-                    double previewFontSize = currentActiveTheme.getFontSize() * scaleFactor;
-                    double previewLineSpacing = currentActiveTheme.getLineSpacing() * scaleFactor;
+                    double previewFontSize = previewTheme.getFontSize() * scaleFactor;
+                    double previewLineSpacing = previewTheme.getLineSpacing() * scaleFactor;
 
                     mainText.setStyle(String.format(
                             "-fx-font-family: '%s'; " +
                                     "-fx-font-size: %.1fpx; " +
                                     "-fx-line-spacing: %.1fpx;",
-                            currentActiveTheme.getFontFamily(),
+                            previewTheme.getFontFamily(),
                             previewFontSize,
                             previewLineSpacing
                     ));
                     livePreviewText.getChildren().add(mainText);
-                    String alignment = currentActiveTheme != null ? currentActiveTheme.getTextAlignment() : null;
+                    String alignment = previewTheme != null ? previewTheme.getTextAlignment() : null;
                     if ("LEFT".equalsIgnoreCase(alignment)) {
                         livePreviewText.setTextAlignment(javafx.scene.text.TextAlignment.LEFT);
                     } else if ("RIGHT".equalsIgnoreCase(alignment)) {
@@ -1702,6 +2001,232 @@ public class MainController {
         }
     }
 
+    private void renderBrowserProjectionPreview(Theme theme, ProjectionOutputConfig config) {
+        liveTextContentContainer.setOpacity(config.getTextOpacity());
+        liveItemImageView.setVisible(false);
+        liveItemImageView.setManaged(false);
+        liveItemImageView.setImage(null);
+        liveItemImageView.setOpacity(config.getVideoOpacity());
+        liveItemImageView.setPreserveRatio(false);
+        liveItemImageView.toFront();
+        liveTextContentContainer.toFront();
+        liveItemMediaView.setVisible(false);
+        liveItemMediaView.setManaged(false);
+        livePptPlaceholderContainer.setVisible(false);
+        livePptPlaceholderContainer.setManaged(false);
+        liveLogoImageView.setVisible(false);
+        liveLogoImageView.setManaged(false);
+        if (stageViewTitle != null) {
+            stageViewTitle.setText("");
+            stageViewTitle.setVisible(false);
+            stageViewTitle.setManaged(false);
+        }
+        ProjectionController projectedOutput = PraiseViewApp.getProjectionController();
+        Projectable item = projectedOutput == null ? null : projectedOutput.getCurrentProjectedItem();
+        ServiceItem serviceItem = getCurrentQueueIndex() >= 0 && getCurrentQueueIndex() < serviceQueue.size()
+                ? serviceQueue.get(getCurrentQueueIndex()) : null;
+        if (item == null) item = serviceItem == null ? null : serviceItem.getContent();
+        if (item != null) {
+            updateSubItemList(item);
+            int selectedSubItem = projectedOutput != null && projectedOutput.getCurrentProjectedItem() == item
+                    ? projectedOutput.getCurrentSubItemIndex() : getCurrentSubItemIndex();
+            if (currentSubItemList != null && selectedSubItem >= 0
+                    && selectedSubItem < currentSubItemList.getItems().size()) {
+                currentSubItemList.getSelectionModel().select(selectedSubItem);
+                currentSubItemList.scrollTo(selectedSubItem);
+            }
+        }
+        if (stageBlackoutActive || config.isBlankOnConnect()) {
+            livePreviewPane.setStyle("-fx-background-color: black;");
+            liveThemeBackgroundImageView.setVisible(false);
+            liveThemeBackgroundImageView.setManaged(false);
+            liveThemeBackgroundMediaView.setVisible(false);
+            liveThemeBackgroundMediaView.setManaged(false);
+            livePreviewThemeHiddenByBlackout = true;
+            if (stageBlackoutActive && !config.isBlankOnConnect()) updateBrowserStageFrame(config);
+            return;
+        }
+
+        if (theme != null) {
+            String backgroundSignature = getPreviewBackgroundSignature(theme);
+            if (livePreviewThemeHiddenByBlackout
+                    || !backgroundSignature.equals(livePreviewBackgroundSignature)) {
+                livePreviewPane.setStyle("");
+                applyThemeBackgroundToLivePreview(theme);
+                livePreviewBackgroundSignature = backgroundSignature;
+            }
+        }
+        livePreviewThemeHiddenByBlackout = false;
+
+        if (stageClearActive) {
+            updateBrowserStageFrame(config);
+            return;
+        }
+
+        updateBrowserStageFrame(config);
+        if (item == null) {
+            if (!liveItemImageView.isVisible()) showLivePreviewLogo();
+            return;
+        }
+
+        String type = item.getType();
+        if (!List.of("SONG", "PRAYER", "TEXT", "ANNOUNCEMENT").contains(type)) {
+            liveTextContentContainer.setVisible(true);
+            liveTextContentContainer.setManaged(true);
+            if (livePreviewText != null) {
+                livePreviewText.getChildren().setAll(new Text("This content type will be available in the browser viewer in a later phase."));
+            }
+            return;
+        }
+
+        liveTextContentContainer.setVisible(true);
+        liveTextContentContainer.setManaged(true);
+        String text = "";
+        int subItemIndex = projectedOutput != null && projectedOutput.getCurrentProjectedItem() == item
+                ? projectedOutput.getCurrentSubItemIndex() : getCurrentSubItemIndex();
+        try {
+            if (projectedOutput != null && projectedOutput.getCurrentProjectedItem() == item) {
+                text = projectedOutput.getCurrentDisplayedContent();
+            } else {
+                boolean titleSlide = item instanceof Song && theme != null
+                        && theme.isShowTitleAsFirstSlide() && subItemIndex == 0;
+                if (!titleSlide) text = item.getSubItemContent(subItemIndex,
+                        theme == null ? PREVIEW_FONT_SIZE : theme.getFontSize(), 1600, 900);
+            }
+        } catch (Exception e) {
+            AppLogger.log("Could not render selected browser projection preview: " + e.getMessage());
+        }
+        if (stageViewTitle != null && theme != null && (theme.isShowTitle() || text.isEmpty())) {
+            stageViewTitle.setText(item.getTitle());
+            stageViewTitle.setVisible(true);
+            stageViewTitle.setManaged(true);
+            double previewScale = livePreviewPane.getWidth() / 1600.0;
+            stageViewTitle.setStyle(String.format("-fx-font-family: '%s'; -fx-font-size: %.1fpx; -fx-text-fill: %s;",
+                    theme.getTitleFontFamily(), theme.getTitleFontSize() * previewScale, theme.getTitleTextColor()));
+        }
+        if (livePreviewText != null) {
+            Text textNode = new Text(text);
+            if (theme != null) {
+                textNode.setFill(Color.web(theme.getTextColor()));
+                double previewScale = livePreviewPane.getWidth() / 1600.0;
+                textNode.setStyle(String.format("-fx-font-family: '%s'; -fx-font-size: %.1fpx; -fx-line-spacing: %.1fpx;",
+                        theme.getFontFamily(), theme.getFontSize() * previewScale, theme.getLineSpacing() * previewScale));
+                livePreviewText.setTextAlignment(switch (theme.getTextAlignment().toUpperCase(Locale.ROOT)) {
+                    case "LEFT" -> javafx.scene.text.TextAlignment.LEFT;
+                    case "RIGHT" -> javafx.scene.text.TextAlignment.RIGHT;
+                    default -> javafx.scene.text.TextAlignment.CENTER;
+                });
+            }
+            livePreviewText.getChildren().setAll(textNode);
+        }
+    }
+
+    private void updateBrowserStageFrame(ProjectionOutputConfig config) {
+        if (config == null || livePreviewPane == null || liveItemImageView == null
+                || config.isBlankOnConnect()) return;
+        BrowserProjectionServer selectedServer = BrowserProjectionServer.get(config.getId());
+        long frameTimestamp = selectedServer == null ? 0 : selectedServer.getCurrentVideoFrameTimestamp();
+        if (Objects.equals(browserStageFrameOutputId, config.getId())
+                && frameTimestamp > 0 && frameTimestamp == browserStageFrameTimestamp
+                && liveItemImageView.isVisible()) {
+            liveItemImageView.setOpacity(stageBlackoutActive || stageClearActive ? 1.0 : config.getVideoOpacity());
+            return;
+        }
+        byte[] cameraFrame = selectedServer == null ? null : selectedServer.getCurrentVideoFrame();
+        if (cameraFrame != null && cameraFrame.length > 0) {
+            try (java.io.ByteArrayInputStream input = new java.io.ByteArrayInputStream(cameraFrame)) {
+                javafx.scene.image.Image frameImage = new javafx.scene.image.Image(input,
+                        Math.max(1, livePreviewPane.getWidth()), Math.max(1, livePreviewPane.getHeight()),
+                        false, true);
+                liveItemImageView.setImage(frameImage);
+                liveItemImageView.setOpacity(stageBlackoutActive || stageClearActive ? 1.0 : config.getVideoOpacity());
+                liveItemImageView.setVisible(true);
+                liveItemImageView.setManaged(true);
+                liveItemImageView.toFront();
+                liveTextContentContainer.toFront();
+                browserStageFrameOutputId = config.getId();
+                browserStageFrameTimestamp = frameTimestamp;
+            } catch (Exception e) {
+                AppLogger.log("Could not render selected browser camera in Stage View: " + e.getMessage());
+            } finally {
+                java.util.Arrays.fill(cameraFrame, (byte) 0);
+            }
+        } else {
+            liveItemImageView.setVisible(false);
+            liveItemImageView.setManaged(false);
+            liveItemImageView.setImage(null);
+            browserStageFrameOutputId = config.getId();
+            browserStageFrameTimestamp = 0;
+        }
+    }
+
+    private void publishBrowserProjectionStates() {
+        ProjectionController projectedOutput = PraiseViewApp.getProjectionController();
+        ServiceItem queuedItem = getCurrentQueueIndex() >= 0 && getCurrentQueueIndex() < serviceQueue.size()
+                ? serviceQueue.get(getCurrentQueueIndex()) : null;
+        for (ProjectionOutputConfig config : projectionOutputConfigs) {
+            if (config.getMode() != ProjectionOutputConfig.Mode.BROWSER_VIDEO) continue;
+            BrowserProjectionServer server = BrowserProjectionServer.get(config.getId());
+            if (server == null) continue;
+
+            Theme theme = availableThemes.stream()
+                    .filter(candidate -> Objects.equals(candidate.getId(), config.getThemeId()))
+                    .findFirst().orElse(currentActiveTheme);
+            String title = "";
+            String type = "";
+            String text = "";
+            if (!stageBlackoutActive && !stageClearActive) {
+                Projectable item = projectedOutput == null ? null : projectedOutput.getCurrentProjectedItem();
+                int subItem = projectedOutput == null ? getCurrentSubItemIndex() : projectedOutput.getCurrentSubItemIndex();
+                if (item == null && queuedItem != null) item = queuedItem.getContent();
+                if (item != null) {
+                    type = item.getType();
+                    title = projectedOutput != null && projectedOutput.getCurrentProjectedItem() == item
+                            ? projectedOutput.getCurrentDisplayedTitle() : item.getTitle();
+                    if (projectedOutput != null && projectedOutput.getCurrentProjectedItem() == item) {
+                        text = projectedOutput.getCurrentDisplayedContent();
+                    } else if (!"IMAGE".equals(type) && !"VIDEO".equals(type) && !"PPT".equals(type)) {
+                        try {
+                            boolean titleSlide = item instanceof Song && theme != null
+                                    && theme.isShowTitleAsFirstSlide() && subItem == 0;
+                            if (!titleSlide) {
+                                int contentIndex = item instanceof Song && theme != null && theme.isShowTitleAsFirstSlide()
+                                        ? Math.max(0, subItem - 1) : subItem;
+                                text = item.getSubItemContent(contentIndex,
+                                        theme == null ? 48 : theme.getFontSize(), 1600, 900);
+                            }
+                        } catch (Exception e) {
+                            AppLogger.log("Could not create browser projection text for '" + item.getTitle() + "': " + e.getMessage());
+                        }
+                    }
+                }
+            }
+            String backgroundImagePath = theme == null ? "" : theme.getBackgroundImagePath();
+            File backgroundImage = backgroundImagePath == null || backgroundImagePath.isBlank()
+                    ? null : new File(backgroundImagePath);
+            boolean hasBackgroundImage = backgroundImage != null && backgroundImage.isFile();
+            String backgroundImageVersion = hasBackgroundImage
+                    ? backgroundImage.length() + "-" + backgroundImage.lastModified() : "";
+            BrowserProjectionServer.PresentationState state = new BrowserProjectionServer.PresentationState(
+                    title, type, text, stageBlackoutActive, stageClearActive, config.isBlankOnConnect(),
+                    theme == null ? "#000000" : theme.getBackgroundColor(),
+                    theme == null ? "#FFFFFF" : theme.getTextColor(),
+                    theme == null ? "Arial" : theme.getFontFamily(),
+                    theme == null ? 48 : theme.getFontSize(),
+                    theme == null ? "Arial" : theme.getTitleFontFamily(),
+                    theme == null ? 32 : theme.getTitleFontSize(),
+                    theme != null && theme.isShowTitle(),
+                    theme != null && theme.isShowTitleAsFirstSlide(),
+                    theme == null ? "#FFD700" : theme.getTitleTextColor(),
+                    theme == null ? 8 : theme.getLineSpacing(),
+                    theme == null ? "center" : theme.getTextAlignment().toLowerCase(Locale.ROOT),
+                    hasBackgroundImage, backgroundImageVersion,
+                    config.getVideoOpacity(), config.getTextOpacity(),
+                    config.getSourceType() != ProjectionOutputConfig.SourceType.NONE);
+            server.publish(state, hasBackgroundImage ? backgroundImagePath : null);
+        }
+    }
+
     @FXML
     private void playPauseMedia() { // Renamed from playPauseVideo
         // Control local preview media player
@@ -1720,6 +2245,7 @@ public class MainController {
         if (proj != null) {
             proj.playPauseMedia(); // Changed to playPauseMedia
         }
+        PraiseViewApp.broadcastStageMediaPlayPause();
     }
 
     @FXML
@@ -2107,6 +2633,7 @@ public class MainController {
         if (proj != null) {
             proj.seekMedia(seconds); // Changed to seekMedia
         }
+        PraiseViewApp.broadcastStageMediaSeek(seconds);
     }
 
 
@@ -2120,10 +2647,9 @@ public class MainController {
         Projectable currentProjectable = currentItem.getContent();
 
         ProjectionController proj = PraiseViewApp.getProjectionController();
-        if (proj == null) return;
-
-        // Get total sub-items from the ProjectionController's current state
-        int totalSubItems = proj.getCurrentProjectedItemSubItemCount();
+        int totalSubItems = proj == null
+                ? getProjectedSubItemCount(currentProjectable)
+                : proj.getCurrentProjectedItemSubItemCount();
 
         if (getCurrentSubItemIndex() < totalSubItems - 1) {
             setCurrentSubItemIndex(getCurrentSubItemIndex() + 1); // Move to next sub-item (verse/page)
@@ -2148,7 +2674,6 @@ public class MainController {
         Projectable currentProjectable = currentItem.getContent();
 
         ProjectionController proj = PraiseViewApp.getProjectionController();
-        if (proj == null) return;
 
         if (getCurrentSubItemIndex() > 0) {
             setCurrentSubItemIndex(getCurrentSubItemIndex() - 1); // Move to previous sub-item (verse/page)
@@ -2168,19 +2693,39 @@ public class MainController {
 
                 // getCurrentSubItemIndex() will be set to the last sub-item of the previous item
                 // Ensure pagination is up-to-date in ProjectionController before getting count
-                proj.showItem(prevProjectable, 0); // Temporarily show item to ensure pagination is done
-                setCurrentSubItemIndex(proj.getCurrentProjectedItemSubItemCount() - 1);
+                if (proj != null) {
+                    proj.showItem(prevProjectable, 0); // Temporarily show item to ensure pagination is done
+                    setCurrentSubItemIndex(proj.getCurrentProjectedItemSubItemCount() - 1);
+                } else {
+                    setCurrentSubItemIndex(Math.max(0, getProjectedSubItemCount(prevProjectable) - 1));
+                }
 
                 showCurrentItem(); // Now display the previous item at its last sub-item
             }
         }
     }
 
+    private int getProjectedSubItemCount(Projectable item) {
+        if (item == null) return 0;
+        ProjectionOutputConfig selected = selectedProjectionOutput();
+        Theme theme = selected == null ? currentActiveTheme : availableThemes.stream()
+                .filter(candidate -> Objects.equals(candidate.getId(), selected.getThemeId()))
+                .findFirst().orElse(currentActiveTheme);
+        double fontSize = theme == null ? PREVIEW_FONT_SIZE : theme.getFontSize();
+        int count = item.getSubItemCount(fontSize, 1600, 900);
+        if (item instanceof Song && theme != null && theme.isShowTitleAsFirstSlide()) count++;
+        return Math.max(1, count);
+    }
+
     private void blackout() {
+        stageBlackoutActive = true;
+        stageClearActive = false;
         ProjectionController proj = PraiseViewApp.getProjectionController();
         if (proj != null) {
             proj.blackout();
         }
+        PraiseViewApp.broadcastStageBlackout();
+        publishBrowserProjectionStates();
 
         // Mirror blackout in live preview pane
         if (livePreviewPane != null) {
@@ -2205,11 +2750,15 @@ public class MainController {
     }
 
     private void clearScreen() {
+        stageBlackoutActive = false;
+        stageClearActive = true;
         ProjectionController proj = PraiseViewApp.getProjectionController();
         if (proj != null) {
             proj.clear(); // This will now call showLogo() internally
-            updateCenterPreview(); // Mirror the clear state in the stage view
         }
+        PraiseViewApp.broadcastStageClear();
+        publishBrowserProjectionStates();
+        updateCenterPreview(); // Mirror the clear state in the stage view
         //showLivePreviewLogo(); // Show logo in live preview as well
     }
 
@@ -2267,10 +2816,6 @@ public class MainController {
         stageViewTitle.setText(""); // Clear title when showing logo
         stageViewTitle.setVisible(false); // Hide title when showing logo
 
-        // Re-apply theme background if active
-        if (currentActiveTheme != null) {
-            applyThemeBackgroundToLivePreview(currentActiveTheme);
-        }
     }
 
     // Menu Actions
@@ -2605,6 +3150,15 @@ public class MainController {
             if (loadedThemes != null && !loadedThemes.isEmpty()) {
                 availableThemes.setAll(loadedThemes);
                 AppLogger.log("Themes loaded from " + THEMES_FILE_PATH.toAbsolutePath());
+                try {
+                    String rawThemes = Files.readString(THEMES_FILE_PATH);
+                    long storedIds = java.util.regex.Pattern.compile("\\\"id\\\"\\s*:").matcher(rawThemes).results().count();
+                    if (storedIds < availableThemes.size()) {
+                        saveThemes(); // One-time migration: assign and persist stable IDs for older theme JSON.
+                    }
+                } catch (IOException e) {
+                    AppLogger.log("Theme ID migration check failed: " + e.getMessage());
+                }
             } else {
                 AppLogger.log("No themes found in " + THEMES_FILE_PATH.toAbsolutePath() + ". Will create default.");
             }
@@ -2645,58 +3199,16 @@ public class MainController {
         this.currentActiveTheme = theme;
         AppLogger.log("Applying theme: " + theme.getName());
 
-        // Apply text properties to preview screen
-        if (livePreviewText != null) {
-            livePreviewText.setStyle(String.format("-fx-font-family: '%s'; -fx-font-size: %.1fpx; -fx-fill: %s; -fx-line-spacing: %.1fpx;",
-                    theme.getFontFamily(), theme.getFontSize(), theme.getTextColor(), theme.getLineSpacing()));
-            // Text alignment
-            switch (theme.getTextAlignment().toUpperCase()) {
-                case "LEFT":
-                    livePreviewText.setTextAlignment(javafx.scene.text.TextAlignment.LEFT);
-                    break;
-                case "RIGHT":
-                    livePreviewText.setTextAlignment(javafx.scene.text.TextAlignment.RIGHT);
-                    break;
-                case "CENTER":
-                default:
-                    livePreviewText.setTextAlignment(javafx.scene.text.TextAlignment.CENTER);
-                    break;
-            }
-        }
-
-        // Apply title-specific font settings to stageViewTitle
-        if (stageViewTitle != null) {
-            stageViewTitle.setStyle(String.format("-fx-font-family: '%s'; -fx-font-size: %.1fpx; -fx-text-fill: %s;",
-                    theme.getTitleFontFamily(), theme.getTitleFontSize(), theme.getTitleTextColor()));
-        }
-
-        // Apply theme background to live preview
-        applyThemeBackgroundToLivePreview(theme);
-
         // Update showTitleCheckBox state
         if (showTitleCheckBox != null) {
             showTitleCheckBox.setSelected(theme.isShowTitle());
         }
 
-        // Apply to projection screen
-        ProjectionController proj = PraiseViewApp.getProjectionController();
-        if (proj != null) {
-            proj.applyTheme(theme); // This method will be added to ProjectionController next
-        }
+        // Projection outputs retain their own saved theme assignment.
+        PraiseViewApp.broadcastStageTheme(theme);
+        publishBrowserProjectionStates();
 
-        // Re-render current item to reflect new theme
-        if (getCurrentQueueIndex() != -1 && getCurrentQueueIndex() < serviceQueue.size()) {
-            showCurrentItem();
-        } else {
-            // If no item is projected, ensure title visibility is updated for the logo screen
-            if (currentActiveTheme.isShowTitle()) {
-                stageViewTitle.setVisible(true);
-                stageViewTitle.setManaged(true);
-            } else {
-                stageViewTitle.setVisible(false);
-                stageViewTitle.setManaged(false);
-            }
-        }
+        updateCenterPreview();
     }
 
     /**
@@ -2783,6 +3295,12 @@ public class MainController {
         debugBackgroundImage();
     }
 
+    private String getPreviewBackgroundSignature(Theme theme) {
+        return Objects.toString(theme.getBackgroundColor(), "") + "|"
+                + Objects.toString(theme.getBackgroundImagePath(), "") + "|"
+                + Objects.toString(theme.getBackgroundVideoPath(), "");
+    }
+
 
     @FXML
     private void handleThemeSelection(MouseEvent event) {
@@ -2836,12 +3354,19 @@ public class MainController {
 
     @FXML
     private void openThemeEditor() {
+        openThemeEditor(null);
+    }
+
+    private void openThemeEditor(Theme themeToEdit) {
         try {
             FXMLLoader loader = new FXMLLoader(getClass().getResource("/com/praiseview/view/theme-editor-wizard.fxml"));
             DialogPane dialogPane = loader.load();
 
             ThemeEditorWizardController themeEditorController = loader.getController();
             themeEditorController.setMainController(this); // Pass reference to MainController
+            if (themeToEdit != null) {
+                themeEditorController.setThemeToEdit(themeToEdit);
+            }
 
             Dialog<ButtonType> dialog = new Dialog<>();
             dialog.setDialogPane(dialogPane);
@@ -2860,6 +3385,841 @@ public class MainController {
             alert.setContentText("An error occurred while loading the theme editor: " + e.getMessage());
             alert.showAndWait();
         }
+    }
+
+    @FXML
+    private void addThemeFromPane() {
+        openThemeEditor(null);
+    }
+
+    @FXML
+    private void editThemeFromPane() {
+        Theme selected = themeListView == null ? null : themeListView.getSelectionModel().getSelectedItem();
+        if (selected != null && !isProtectedTheme(selected)) openThemeEditor(selected);
+    }
+
+    @FXML
+    private void deleteThemeFromPane() {
+        Theme selected = themeListView == null ? null : themeListView.getSelectionModel().getSelectedItem();
+        if (selected == null || availableThemes.size() <= 1 || isProtectedTheme(selected)) return;
+        Alert confirm = new Alert(Alert.AlertType.CONFIRMATION);
+        confirm.setTitle("Delete Theme");
+        confirm.setHeaderText("Delete ‘" + selected.getName() + "’?");
+        confirm.setContentText("This removes the theme from PraiseView. At least one theme must remain.");
+        confirm.showAndWait().filter(result -> result == ButtonType.OK).ifPresent(result -> {
+            if (!reassignProjectionThemeReferences(selected)) return;
+            int selectedIndex = availableThemes.indexOf(selected);
+            availableThemes.remove(selected);
+            if (currentActiveTheme == selected) {
+                applyTheme(availableThemes.get(Math.min(selectedIndex, availableThemes.size() - 1)));
+            }
+            saveThemes();
+            themeListView.getSelectionModel().select(Math.min(selectedIndex, availableThemes.size() - 1));
+        });
+    }
+
+    private boolean isProtectedTheme(Theme theme) {
+        return theme != null && "Default Theme".equalsIgnoreCase(theme.getName());
+    }
+
+    public boolean reassignProjectionThemeReferences(Theme themeToDelete) {
+        List<ProjectionOutputConfig> affected = projectionOutputConfigs.stream()
+                .filter(config -> Objects.equals(config.getThemeId(), themeToDelete.getId())).toList();
+        if (affected.isEmpty()) return true;
+        List<Theme> replacements = availableThemes.stream().filter(theme -> theme != themeToDelete).toList();
+        if (replacements.isEmpty()) return false;
+        Theme initial = replacements.stream().filter(theme -> theme == currentActiveTheme).findFirst().orElse(replacements.getFirst());
+        ChoiceDialog<Theme> dialog = new ChoiceDialog<>(initial, replacements);
+        dialog.setTitle("Reassign Projection Theme");
+        dialog.setHeaderText("This theme is assigned to " + affected.size() + " projection(s).");
+        dialog.setContentText("Choose a replacement theme before deleting it:");
+        Optional<Theme> selectedReplacement = dialog.showAndWait();
+        if (selectedReplacement.isEmpty()) return false;
+        String replacementId = selectedReplacement.get().getId();
+        affected.forEach(config -> config.setThemeId(replacementId));
+        persistProjectionConfigurations();
+        return true;
+    }
+
+    @FXML
+    private void addProjectionOutput() {
+        ProjectionOutputConfig config = new ProjectionOutputConfig();
+        config.setName("Projection " + (projectionOutputConfigs.size() + 1));
+        config.setBrowserPort(nextAvailableProjectionPort());
+        if (currentActiveTheme != null) config.setThemeId(currentActiveTheme.getId());
+        openProjectionConfigurationDialog(config, true);
+    }
+
+    @FXML
+    private void editProjectionOutput() {
+        ProjectionOutputConfig selected = selectedProjectionOutput();
+        if (selected == null) return;
+        if (activeProjectionConnections.contains(selected.getId())) {
+            showProjectionMessage(Alert.AlertType.INFORMATION, "Disconnect this output before editing its configuration.");
+            return;
+        }
+        openProjectionConfigurationDialog(selected, false);
+    }
+
+    @FXML
+    private void deleteProjectionOutput() {
+        ProjectionOutputConfig selected = selectedProjectionOutput();
+        if (selected == null) return;
+        Alert confirm = new Alert(Alert.AlertType.CONFIRMATION, "Delete '" + selected.getName() + "'?", ButtonType.CANCEL, ButtonType.OK);
+        confirm.setTitle("Delete Projection");
+        confirm.setHeaderText("Remove this projection configuration?");
+        confirm.showAndWait().filter(result -> result == ButtonType.OK).ifPresent(result -> {
+            projectionOutputConfigs.remove(selected);
+            PraiseViewApp.disconnectStageExtension(selected.getId());
+            BrowserProjectionServer.stop(selected.getId());
+            activeProjectionConnections.remove(selected.getId());
+            persistProjectionConfigurations();
+            updateProjectionOutputPaneStatus();
+        });
+    }
+
+    @FXML
+    private void connectProjectionOutput() {
+        ProjectionOutputConfig selected = selectedProjectionOutput();
+        if (selected == null) return;
+        if (selected.getMode() == ProjectionOutputConfig.Mode.BROWSER_VIDEO) {
+            try {
+                int configuredPort = selected.getBrowserPort();
+                BrowserProjectionServer server = BrowserProjectionServer.start(selected);
+                if (selected.getBrowserPort() != configuredPort) persistProjectionConfigurations();
+                VideoInputCaptureService.attach(selected, server);
+                activeProjectionConnections.add(selected.getId());
+                publishBrowserProjectionStates();
+                projectionOutputList.refresh();
+                updateProjectionOutputPaneStatus();
+                projectionManagerStatusLabel.setText(browserViewerStatus(selected, server));
+            } catch (Exception e) {
+                AppLogger.log("Could not start browser projection '" + selected.getName() + "': " + e.getMessage());
+                showProjectionMessage(Alert.AlertType.ERROR, e.getMessage() == null
+                        ? "The browser viewer could not be started." : e.getMessage());
+                updateProjectionOutputPaneStatus();
+            }
+            return;
+        }
+        ServiceItem queuedItem = getCurrentQueueIndex() >= 0 && getCurrentQueueIndex() < serviceQueue.size()
+                ? serviceQueue.get(getCurrentQueueIndex()) : null;
+        Projectable currentItem = queuedItem == null ? null : queuedItem.getContent();
+        Theme outputTheme = availableThemes.stream()
+                .filter(theme -> Objects.equals(theme.getId(), selected.getThemeId()))
+                .findFirst().orElse(currentActiveTheme);
+        String result = PraiseViewApp.connectStageExtension(selected, outputTheme, currentItem,
+                getCurrentSubItemIndex(), stageBlackoutActive, stageClearActive);
+        if (result.startsWith("Connected")) {
+            activeProjectionConnections.add(selected.getId());
+            projectionOutputList.refresh();
+            Platform.runLater(this::updateCenterPreview);
+        } else {
+            showProjectionMessage(Alert.AlertType.WARNING, result);
+        }
+        updateProjectionOutputPaneStatus();
+        projectionManagerStatusLabel.setText(result);
+    }
+
+    public void restoreConfiguredStageExtensionsOnStartup() {
+        List<ProjectionOutputConfig> stageExtensions = projectionOutputConfigs.stream()
+                .filter(config -> config.getMode() == ProjectionOutputConfig.Mode.STAGE_EXTENSION)
+                .toList();
+        List<String> failures = new ArrayList<>();
+        int connectedCount = 0;
+
+        for (ProjectionOutputConfig config : stageExtensions) {
+            ServiceItem queuedItem = getCurrentQueueIndex() >= 0 && getCurrentQueueIndex() < serviceQueue.size()
+                    ? serviceQueue.get(getCurrentQueueIndex()) : null;
+            Projectable currentItem = queuedItem == null ? null : queuedItem.getContent();
+            Theme outputTheme = availableThemes.stream()
+                    .filter(theme -> Objects.equals(theme.getId(), config.getThemeId()))
+                    .findFirst().orElse(currentActiveTheme);
+            String result = PraiseViewApp.connectStageExtension(config, outputTheme, currentItem,
+                    getCurrentSubItemIndex(), stageBlackoutActive, stageClearActive);
+            if (result.startsWith("Connected")) {
+                activeProjectionConnections.add(config.getId());
+                connectedCount++;
+            } else {
+                failures.add(config.getName() + ": " + result);
+            }
+        }
+
+        if (connectedCount > 0) {
+            ProjectionOutputConfig firstConnected = stageExtensions.stream()
+                    .filter(config -> PraiseViewApp.isStageExtensionConnected(config.getId()))
+                    .findFirst().orElse(null);
+            if (firstConnected != null) projectionOutputList.getSelectionModel().select(firstConnected);
+            projectionOutputList.refresh();
+            updateProjectionOutputPaneStatus();
+            updateStageViewHeading();
+            Platform.runLater(this::updateCenterPreview);
+        }
+
+        if (connectedCount == 0) {
+            boolean hasBrowserConfig = projectionOutputConfigs.stream()
+                    .anyMatch(config -> config.getMode() == ProjectionOutputConfig.Mode.BROWSER_VIDEO);
+            String message = stageExtensions.isEmpty()
+                    ? (hasBrowserConfig
+                        ? "No Stage Extension is configured. Connect a Browser Video Projection or add a Stage Extension in the Projection Controller."
+                        : "No projection output is configured. Add a Stage Extension or Browser Video Projection in the Projection Controller.")
+                    : "No configured extendable screen could be restored. Connect the saved display or edit its Stage Extension configuration.\n\n"
+                        + String.join("\n", failures);
+            showProjectionMessage(Alert.AlertType.WARNING, message);
+            projectionManagerStatusLabel.setText(message);
+        } else if (!failures.isEmpty()) {
+            showProjectionMessage(Alert.AlertType.WARNING,
+                    "Some configured projection displays could not be restored:\n\n" + String.join("\n", failures));
+        }
+    }
+
+    @FXML
+    private void disconnectProjectionOutput() {
+        ProjectionOutputConfig selected = selectedProjectionOutput();
+        if (selected != null) {
+            String message;
+            if (selected.getMode() == ProjectionOutputConfig.Mode.BROWSER_VIDEO) {
+                BrowserProjectionServer.stop(selected.getId());
+                message = "Browser viewer disconnected. All viewer sessions were revoked.";
+            } else {
+                message = PraiseViewApp.disconnectStageExtension(selected.getId());
+            }
+            activeProjectionConnections.remove(selected.getId());
+            projectionOutputList.refresh();
+            updateProjectionOutputPaneStatus();
+            projectionManagerStatusLabel.setText(message);
+            updateCenterPreview();
+        }
+    }
+
+    @FXML
+    private void blankProjectionOutput() {
+        ProjectionOutputConfig selected = selectedProjectionOutput();
+        if (selected != null) {
+            selected.setBlankOnConnect(true);
+            persistProjectionConfigurations();
+            ProjectionController projection = PraiseViewApp.getProjectionController();
+            Projectable item = projection == null ? null : projection.getCurrentProjectedItem();
+            PraiseViewApp.setStageExtensionBlank(selected.getId(), true, currentActiveTheme,
+                    item, getCurrentSubItemIndex(), stageBlackoutActive, stageClearActive);
+            publishBrowserProjectionStates();
+            updateProjectionOutputPaneStatus();
+            updateCenterPreview();
+        }
+    }
+
+    @FXML
+    private void unblankProjectionOutput() {
+        ProjectionOutputConfig selected = selectedProjectionOutput();
+        if (selected != null) {
+            selected.setBlankOnConnect(false);
+            persistProjectionConfigurations();
+            ProjectionController projection = PraiseViewApp.getProjectionController();
+            Projectable item = projection == null ? null : projection.getCurrentProjectedItem();
+            Theme outputTheme = availableThemes.stream()
+                    .filter(theme -> Objects.equals(theme.getId(), selected.getThemeId()))
+                    .findFirst().orElse(currentActiveTheme);
+            PraiseViewApp.setStageExtensionBlank(selected.getId(), false, outputTheme,
+                    item, getCurrentSubItemIndex(), stageBlackoutActive, stageClearActive);
+            publishBrowserProjectionStates();
+            updateProjectionOutputPaneStatus();
+            updateCenterPreview();
+        }
+    }
+
+    private ProjectionOutputConfig selectedProjectionOutput() {
+        return projectionOutputList == null ? null : projectionOutputList.getSelectionModel().getSelectedItem();
+    }
+
+    private void updateStageViewHeading() {
+        if (stageViewHeading == null) return;
+        ProjectionOutputConfig selected = selectedProjectionOutput();
+        stageViewHeading.setText(selected == null
+                ? "Stage View (Current Projection)"
+                : "Stage View (" + selected.getName() + ")");
+    }
+
+    private void updateProjectionOutputPaneStatus() {
+        if (projectionManagerStatusLabel == null) return;
+        refreshProjectionScreenStatus();
+        ProjectionOutputConfig selected = selectedProjectionOutput();
+        if (selected == null) {
+            projectionManagerStatusLabel.setText("No projection selected. Add a projection configuration to begin.");
+            if (browserViewerDetailsPane != null) {
+                browserViewerDetailsPane.setVisible(false);
+                browserViewerDetailsPane.setManaged(false);
+            }
+            updateYoutubeStreamControls(selected);
+            return;
+        }
+        boolean isConnected = selected.getMode() == ProjectionOutputConfig.Mode.STAGE_EXTENSION
+                ? PraiseViewApp.isStageExtensionConnected(selected.getId())
+                : activeProjectionConnections.contains(selected.getId());
+        String state = isConnected ? "Connected" : "Disconnected";
+        String mode = selected.getMode() == ProjectionOutputConfig.Mode.STAGE_EXTENSION ? "Stage Extension" : "Browser Video";
+        String pinStatus = selected.hasViewerPin() ? "PIN configured" : "PIN not set";
+        if (selected.getMode() == ProjectionOutputConfig.Mode.BROWSER_VIDEO) {
+            if (browserVideoOpacitySlider != null && browserTextOpacitySlider != null) {
+                syncingBrowserOpacityControls = true;
+                browserVideoOpacitySlider.setValue(selected.getVideoOpacity());
+                browserTextOpacitySlider.setValue(selected.getTextOpacity());
+                syncingBrowserOpacityControls = false;
+            }
+            if (browserViewerDetailsPane != null) {
+                browserViewerDetailsPane.setVisible(true);
+                browserViewerDetailsPane.setManaged(true);
+            }
+            if (pairPhoneVideoButton != null) {
+                boolean phoneSourceSelected = selected.getSourceType() == ProjectionOutputConfig.SourceType.COMPANION_PHONE;
+                pairPhoneVideoButton.setVisible(phoneSourceSelected);
+                pairPhoneVideoButton.setManaged(phoneSourceSelected);
+            }
+            BrowserProjectionServer server = BrowserProjectionServer.get(selected.getId());
+            if (server != null) {
+                List<String> urls = server.getLanUrls();
+                String linkDetails = urls.isEmpty()
+                        ? "No LAN address was detected. On this computer: " + server.getLocalUrl()
+                        : String.join("\n", urls);
+                if (browserViewerUrlArea != null) browserViewerUrlArea.setText(linkDetails + "\nPort: " + server.getPort());
+                String sourceStatus = switch (selected.getSourceType()) {
+                    case NONE -> "Lyrics-only output";
+                    case LOCAL_VIDEO_DEVICE -> server.isVideoSourceAvailable()
+                            ? "Camera source live" : server.getVideoSourceError().isBlank()
+                            ? "Waiting for camera source" : server.getVideoSourceError();
+                    case COMPANION_PHONE -> server.isVideoSourceAvailable()
+                            ? "Phone camera source live" : server.getVideoSourceError().isBlank()
+                            ? "Waiting for Companion camera" : server.getVideoSourceError();
+                };
+                projectionManagerStatusLabel.setText(selected.getName() + " · Browser Video · Connected · "
+                        + server.getViewerCount() + " authorized sessions\n" + sourceStatus);
+            } else {
+                if (browserViewerUrlArea != null) browserViewerUrlArea.setText(
+                        "Connect this Browser Video Projection to show its IP address and port here.\nPort: " + selected.getBrowserPort());
+                projectionManagerStatusLabel.setText(selected.getName() + " · Browser Video · Disconnected"
+                        + "\nPort " + selected.getBrowserPort() + " · " + pinStatus
+                        + "\nConnect to start the PIN-protected viewer.");
+            }
+            return;
+        }
+        if (browserViewerDetailsPane != null) {
+            browserViewerDetailsPane.setVisible(false);
+            browserViewerDetailsPane.setManaged(false);
+        }
+        if (youtubeStreamStatusLabel != null) youtubeStreamStatusLabel.setText("YouTube output is available for Browser Video projections.");
+        if (pairPhoneVideoButton != null) {
+            pairPhoneVideoButton.setVisible(false);
+            pairPhoneVideoButton.setManaged(false);
+        }
+        String detail = selected.getMode() == ProjectionOutputConfig.Mode.STAGE_EXTENSION
+                ? (isConnected ? "Stage content and controls are mirrored to the selected display."
+                    : "Choose a detected display and connect to mirror the stage.")
+                : "Browser viewer connection will be implemented in a later phase.";
+        projectionManagerStatusLabel.setText(selected.getName() + " · " + mode + " · " + state +
+                (selected.isBlankOnConnect() ? " · Blank on connect" : "") +
+                "\nPort " + selected.getBrowserPort() + " · " + pinStatus +
+                "\n" + detail);
+    }
+
+    private void updateYoutubeStreamControls(ProjectionOutputConfig selected) {
+        if (youtubeStreamStatusLabel == null || selected == null) return;
+        YouTubeStreamingService.State streamState = YouTubeStreamingService.getState(selected.getId());
+        boolean streaming = streamState == YouTubeStreamingService.State.STREAMING
+                || streamState == YouTubeStreamingService.State.STARTING;
+        boolean connected = BrowserProjectionServer.isRunning(selected.getId());
+        String status = streamState == YouTubeStreamingService.State.STARTING ? "Connecting to YouTube…"
+                : streamState == YouTubeStreamingService.State.STREAMING ? "Streaming to YouTube"
+                : Objects.equals(youtubeStatusProjectionId, selected.getId()) && !youtubeStatusMessage.isBlank()
+                ? youtubeStatusMessage : connected ? "Ready. Stream key is requested each time and is not saved."
+                : "Connect this Browser Video projection before streaming.";
+        youtubeStreamStatusLabel.setText(status);
+        if (startYoutubeStreamButton != null) startYoutubeStreamButton.setDisable(streaming || !connected);
+        if (stopYoutubeStreamButton != null) stopYoutubeStreamButton.setDisable(!streaming);
+        if (youtubeServerUrlField != null) youtubeServerUrlField.setDisable(streaming);
+        if (youtubeStreamKeyField != null) youtubeStreamKeyField.setDisable(streaming);
+        if (youtubeAudioInputCombo != null) youtubeAudioInputCombo.setDisable(streaming);
+        if (youtubeQualityCombo != null) youtubeQualityCombo.setDisable(streaming);
+        if (youtubeFrameRateCombo != null) youtubeFrameRateCombo.setDisable(streaming);
+    }
+
+    private void refreshYoutubeAudioInputs() {
+        if (!YOUTUBE_STREAMING_ENABLED || youtubeAudioInputCombo == null) return;
+        String previous = youtubeAudioInputCombo.getValue() == null ? null : youtubeAudioInputCombo.getValue().id();
+        List<AudioInputDiscovery.AudioInput> inputs = new ArrayList<>(YouTubeStreamingService.discoverAudioInputs());
+        PhoneRemoteServer remoteServer = PhoneRemoteServer.getInstance();
+        if (remoteServer != null) {
+            Set<String> connectedPhoneSources = remoteServer.getConnectedVideoSourceIds();
+            projectionOutputConfigs.stream()
+                    .filter(config -> config.getMode() == ProjectionOutputConfig.Mode.BROWSER_VIDEO
+                            && config.getSourceType() == ProjectionOutputConfig.SourceType.COMPANION_PHONE
+                            && connectedPhoneSources.contains(config.getId()))
+                    .forEach(config -> inputs.add(new AudioInputDiscovery.AudioInput(
+                            "companion:" + config.getId(), "Phone microphone · " + config.getName())));
+        }
+        youtubeAudioInputCombo.setItems(FXCollections.observableArrayList(inputs));
+        youtubeAudioInputCombo.setPromptText(inputs.isEmpty() ? "No audio inputs found" : "Select one audio input");
+        if (previous != null) inputs.stream().filter(input -> input.id().equals(previous)).findFirst()
+                .ifPresent(youtubeAudioInputCombo::setValue);
+        if (youtubeAudioInputCombo.getValue() == null && !inputs.isEmpty()) youtubeAudioInputCombo.getSelectionModel().selectFirst();
+    }
+
+    public void refreshCompanionAudioSourceChoices() {
+        if (Platform.isFxApplicationThread()) refreshYoutubeAudioInputs();
+        else Platform.runLater(this::refreshYoutubeAudioInputs);
+    }
+
+    @FXML
+    private void refreshYoutubeAudioInputsAction() { refreshYoutubeAudioInputs(); }
+
+    @FXML
+    private void startYoutubeStream() {
+        ProjectionOutputConfig selected = selectedProjectionOutput();
+        if (selected == null || selected.getMode() != ProjectionOutputConfig.Mode.BROWSER_VIDEO) {
+            showProjectionMessage(Alert.AlertType.INFORMATION, "Select a Browser Video projection to stream to YouTube.");
+            return;
+        }
+        char[] key = youtubeStreamKeyField == null ? new char[0] : youtubeStreamKeyField.getText().toCharArray();
+        try {
+            AudioInputDiscovery.AudioInput audio = youtubeAudioInputCombo == null ? null : youtubeAudioInputCombo.getValue();
+            StreamVideoMode quality = youtubeQualityCombo == null ? StreamVideoMode.HD_720 : youtubeQualityCombo.getValue();
+            int fps = youtubeFrameRateCombo == null || youtubeFrameRateCombo.getValue() == null ? 15 : youtubeFrameRateCombo.getValue();
+            YouTubeStreamingService.start(selected.getId(), youtubeServerUrlField.getText(), key,
+                    audio == null ? null : audio.id(), quality.width(), quality.height(), fps, state -> Platform.runLater(() -> {
+                        if (Objects.equals(selectedProjectionOutput() == null ? null : selectedProjectionOutput().getId(), selected.getId())) {
+                            youtubeStreamStatusLabel.setText(switch (state) {
+                                case STARTING -> "Connecting to YouTube…";
+                                case STREAMING -> "Streaming to YouTube";
+                                case STOPPED -> "YouTube stream stopped.";
+                                case FAILED -> "Could not stream. Check the RTMP(S) URL, stream key, network, and selected audio device.";
+                            });
+                            youtubeStatusProjectionId = selected.getId();
+                            youtubeStatusMessage = youtubeStreamStatusLabel.getText();
+                            updateYoutubeStreamControls(selected);
+                        }
+                    }));
+            if (youtubeStreamKeyField != null) youtubeStreamKeyField.clear();
+            if (youtubeStreamStatusLabel != null) youtubeStreamStatusLabel.setText("Connecting to YouTube…");
+            youtubeStatusProjectionId = selected.getId();
+            youtubeStatusMessage = "Connecting to YouTube…";
+            updateYoutubeStreamControls(selected);
+        } catch (Exception e) {
+            youtubeStatusProjectionId = selected.getId();
+            youtubeStatusMessage = e.getMessage() == null ? "Could not start YouTube streaming." : e.getMessage();
+            if (youtubeStreamStatusLabel != null) youtubeStreamStatusLabel.setText(youtubeStatusMessage);
+        } finally {
+            Arrays.fill(key, '\0');
+        }
+    }
+
+    @FXML
+    private void stopYoutubeStream() {
+        ProjectionOutputConfig selected = selectedProjectionOutput();
+        if (selected == null) return;
+        YouTubeStreamingService.stop(selected.getId());
+        updateYoutubeStreamControls(selected);
+        if (youtubeStreamStatusLabel != null) youtubeStreamStatusLabel.setText("Stopping YouTube stream…");
+        youtubeStatusProjectionId = selected.getId();
+        youtubeStatusMessage = "YouTube stream stopped.";
+    }
+
+    private String browserViewerStatus(ProjectionOutputConfig config, BrowserProjectionServer server) {
+        List<String> urls = server.getLanUrls();
+        String reachableUrls = urls.isEmpty() ? server.getLocalUrl() : String.join("\n", urls);
+        return config.getName() + " · Browser Video · Connected · " + server.getViewerCount() + " authorized sessions"
+                + "\nPort: " + server.getPort() + "\nSame-network URL:\n" + reachableUrls;
+    }
+
+    @FXML
+    private void openBrowserProjection() {
+        ProjectionOutputConfig selected = selectedProjectionOutput();
+        if (selected == null || selected.getMode() != ProjectionOutputConfig.Mode.BROWSER_VIDEO) {
+            showProjectionMessage(Alert.AlertType.INFORMATION, "Select a Browser Video Projection first.");
+            return;
+        }
+        BrowserProjectionServer server = BrowserProjectionServer.get(selected.getId());
+        if (server == null) {
+            showProjectionMessage(Alert.AlertType.INFORMATION, "Connect this Browser Video Projection before opening its viewer.");
+            return;
+        }
+        if (PraiseViewApp.getStaticHostServices() != null) {
+            PraiseViewApp.getStaticHostServices().showDocument(server.getLocalUrl());
+        }
+    }
+
+    @FXML
+    private void copyBrowserProjectionUrl() {
+        ProjectionOutputConfig selected = selectedProjectionOutput();
+        if (selected == null || selected.getMode() != ProjectionOutputConfig.Mode.BROWSER_VIDEO) {
+            showProjectionMessage(Alert.AlertType.INFORMATION, "Select a Browser Video Projection first.");
+            return;
+        }
+        BrowserProjectionServer server = BrowserProjectionServer.get(selected.getId());
+        if (server == null) {
+            showProjectionMessage(Alert.AlertType.INFORMATION, "Connect this Browser Video Projection before copying its URL.");
+            return;
+        }
+        List<String> urls = server.getLanUrls();
+        String value = urls.isEmpty() ? server.getLocalUrl() : String.join(System.lineSeparator(), urls);
+        ClipboardContent content = new ClipboardContent();
+        content.putString(value);
+        Clipboard.getSystemClipboard().setContent(content);
+        projectionManagerStatusLabel.setText(browserViewerStatus(selected, server) + "\nURL copied.");
+    }
+
+    private int nextAvailableProjectionPort() {
+        Set<Integer> used = new HashSet<>();
+        for (ProjectionOutputConfig config : projectionOutputConfigs) used.add(config.getBrowserPort());
+        int candidate = 8765;
+        while (used.contains(candidate) && candidate < 65535) candidate++;
+        return candidate;
+    }
+
+    private void loadProjectionConfigurations() {
+        try {
+            projectionOutputConfigs.setAll(projectionConfigurationService.load());
+            Set<String> themeIds = new HashSet<>();
+            for (Theme theme : availableThemes) themeIds.add(theme.getId());
+            boolean migrated = false;
+            for (ProjectionOutputConfig config : projectionOutputConfigs) {
+                if (!themeIds.contains(config.getThemeId())) {
+                    config.setThemeId(currentActiveTheme == null ? "" : currentActiveTheme.getId());
+                    migrated = true;
+                }
+            }
+            if (migrated) persistProjectionConfigurations();
+            updateProjectionOutputPaneStatus();
+        } catch (IOException e) {
+            AppLogger.log("Could not load projection configuration: " + e.getMessage());
+            showProjectionMessage(Alert.AlertType.WARNING, "Projection settings could not be loaded. Existing saved data was left untouched.");
+        }
+    }
+
+    public ProjectionOutputConfig getProjectionOutputConfig(String configId) {
+        return projectionOutputConfigs.stream().filter(config -> config.getId().equals(configId)).findFirst().orElse(null);
+    }
+
+    private void persistProjectionConfigurations() {
+        try {
+            projectionConfigurationService.save(new ArrayList<>(projectionOutputConfigs));
+            if (projectionOutputList != null) projectionOutputList.refresh();
+        } catch (IOException e) {
+            AppLogger.log("Could not save projection configuration: " + e.getMessage());
+            showProjectionMessage(Alert.AlertType.ERROR, "Projection settings could not be saved. Check that the PraiseView data folder is writable.");
+        }
+    }
+
+    private void refreshVideoInputs(ComboBox<VideoInputDiscovery.VideoInput> choices, String selectedId) {
+        choices.getItems().clear();
+        try {
+            choices.getItems().addAll(VideoInputDiscovery.discover());
+            if (selectedId != null && !selectedId.isBlank()) {
+                VideoInputDiscovery.VideoInput selected = choices.getItems().stream()
+                        .filter(input -> selectedId.equals(input.id())).findFirst().orElse(null);
+                if (selected == null) {
+                    selected = new VideoInputDiscovery.VideoInput("Saved input unavailable", selectedId);
+                    choices.getItems().add(selected);
+                }
+                choices.setValue(selected);
+            }
+        } catch (Exception e) {
+            AppLogger.log("Could not discover video inputs: " + e.getMessage());
+        }
+    }
+
+    private void openProjectionConfigurationDialog(ProjectionOutputConfig config, boolean isNew) {
+        Dialog<ButtonType> dialog = new Dialog<>();
+        dialog.setTitle(isNew ? "Add Projection" : "Edit Projection");
+        dialog.setHeaderText("Projection configuration");
+        if (scene != null && scene.getWindow() != null) dialog.initOwner(scene.getWindow());
+        dialog.getDialogPane().getButtonTypes().addAll(ButtonType.CANCEL, ButtonType.OK);
+
+        TextField nameField = new TextField(config.getName());
+        ComboBox<ProjectionOutputConfig.Mode> modeBox = new ComboBox<>(FXCollections.observableArrayList(ProjectionOutputConfig.Mode.values()));
+        modeBox.setValue(config.getMode());
+        modeBox.setConverter(new javafx.util.StringConverter<>() {
+            @Override public String toString(ProjectionOutputConfig.Mode mode) {
+                return mode == ProjectionOutputConfig.Mode.STAGE_EXTENSION ? "Stage Extension" : "Browser Video Projection";
+            }
+            @Override public ProjectionOutputConfig.Mode fromString(String value) { return null; }
+        });
+        ComboBox<DisplayChoice> displayChoiceBox = new ComboBox<>(FXCollections.observableArrayList(getDisplayChoices()));
+        displayChoiceBox.setPromptText("Choose detected display");
+        DisplayChoice savedDisplay = displayChoiceBox.getItems().stream()
+                .filter(choice -> choice.id.equals(config.getDisplayId())).findFirst().orElse(null);
+        if (savedDisplay != null) displayChoiceBox.setValue(savedDisplay);
+        else if (!config.getDisplayId().isBlank()) displayChoiceBox.setPromptText("Saved display unavailable — choose another");
+        ComboBox<ProjectionOutputConfig.SourceType> sourceTypeBox = new ComboBox<>(FXCollections.observableArrayList(ProjectionOutputConfig.SourceType.values()));
+        sourceTypeBox.setValue(config.getSourceType());
+        sourceTypeBox.setConverter(new javafx.util.StringConverter<>() {
+            @Override public String toString(ProjectionOutputConfig.SourceType type) {
+                return switch (type) {
+                    case NONE -> "No video source";
+                    case LOCAL_VIDEO_DEVICE -> "Camera / video input";
+                    case COMPANION_PHONE -> "Wireless phone (Companion)";
+                };
+            }
+            @Override public ProjectionOutputConfig.SourceType fromString(String value) { return null; }
+        });
+        ComboBox<VideoInputDiscovery.VideoInput> videoInputBox = new ComboBox<>();
+        videoInputBox.setPromptText("Select a detected camera or capture device");
+        videoInputBox.setMaxWidth(Double.MAX_VALUE);
+        refreshVideoInputs(videoInputBox, config.getSourceId());
+        ComboBox<VideoInputDiscovery.VideoMode> qualityBox = new ComboBox<>();
+        qualityBox.setPromptText("Select supported quality");
+        ComboBox<Integer> sourceFpsBox = new ComboBox<>(FXCollections.observableArrayList(15, 24, 30));
+        sourceFpsBox.setValue(config.getVideoFrameRate());
+        videoInputBox.valueProperty().addListener((obs, oldValue, selected) -> {
+            qualityBox.getItems().clear();
+            if (selected != null) qualityBox.getItems().setAll(selected.modes());
+            VideoInputDiscovery.VideoMode preferred = qualityBox.getItems().stream()
+                    .filter(mode -> mode.width() == config.getVideoWidth() && mode.height() == config.getVideoHeight())
+                    .findFirst().orElse(null);
+            if (preferred == null && !qualityBox.getItems().isEmpty()) {
+                preferred = qualityBox.getItems().stream().filter(mode -> mode.width() <= 1920 && mode.height() <= 1080)
+                        .reduce((first, second) -> second).orElse(qualityBox.getItems().getLast());
+            }
+            qualityBox.setValue(preferred);
+        });
+        if (videoInputBox.getValue() != null) videoInputBox.getValue().modes().forEach(qualityBox.getItems()::add);
+        VideoInputDiscovery.VideoMode savedMode = qualityBox.getItems().stream()
+                .filter(mode -> mode.width() == config.getVideoWidth() && mode.height() == config.getVideoHeight()).findFirst().orElse(null);
+        if (savedMode != null) qualityBox.setValue(savedMode);
+        HBox sourceQualityRow = new HBox(6, qualityBox, sourceFpsBox);
+        HBox.setHgrow(qualityBox, javafx.scene.layout.Priority.ALWAYS);
+        Button refreshVideoInputsButton = new Button("Refresh");
+        HBox videoInputRow = new HBox(6, videoInputBox, refreshVideoInputsButton);
+        videoInputRow.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
+        HBox.setHgrow(videoInputBox, javafx.scene.layout.Priority.ALWAYS);
+        Label sourceSelectionStatus = new Label();
+        sourceSelectionStatus.setWrapText(true);
+        Runnable updateSourceSelectionStatus = () -> {
+            ProjectionOutputConfig.SourceType sourceType = sourceTypeBox.getValue();
+            if (sourceType == ProjectionOutputConfig.SourceType.LOCAL_VIDEO_DEVICE) {
+                qualityBox.getItems().setAll(videoInputBox.getValue() == null
+                        ? List.of() : videoInputBox.getValue().modes());
+                if (!qualityBox.getItems().isEmpty() && qualityBox.getValue() == null) {
+                    qualityBox.setValue(qualityBox.getItems().get(Math.max(0, qualityBox.getItems().size() - 1)));
+                }
+                sourceFpsBox.getItems().setAll(15, 24, 30);
+                videoInputRow.setVisible(true);
+                videoInputRow.setManaged(true);
+                sourceSelectionStatus.setText(videoInputBox.getItems().isEmpty()
+                        ? "No camera or capture device was detected. Connect one and choose Refresh."
+                        : videoInputBox.getValue() != null && "Saved input unavailable".equals(videoInputBox.getValue().name())
+                        ? "The saved video input is not currently connected. Connect it or select another input."
+                        : "Selected camera will stream to this Browser Video output. Check the viewer if the device cannot open.");
+                sourceQualityRow.setVisible(true);
+                sourceQualityRow.setManaged(true);
+            } else if (sourceType == ProjectionOutputConfig.SourceType.COMPANION_PHONE) {
+                videoInputRow.setVisible(false);
+                videoInputRow.setManaged(false);
+                sourceSelectionStatus.setText("Pair with the Camera Source QR, enter this projection's viewer PIN, then allow camera access in Companion.");
+                sourceQualityRow.setVisible(true);
+                sourceQualityRow.setManaged(true);
+                sourceFpsBox.getItems().setAll(15, 24);
+                qualityBox.getItems().setAll(new VideoInputDiscovery.VideoMode(854, 480),
+                        new VideoInputDiscovery.VideoMode(1280, 720), new VideoInputDiscovery.VideoMode(1920, 1080));
+                qualityBox.setValue(qualityBox.getItems().stream()
+                        .filter(mode -> mode.width() == config.getVideoWidth() && mode.height() == config.getVideoHeight())
+                        .findFirst().orElse(qualityBox.getItems().get(1)));
+            } else {
+                videoInputRow.setVisible(false);
+                videoInputRow.setManaged(false);
+                sourceSelectionStatus.setText("No video source selected. The browser projection will use the lyric-only view.");
+                sourceQualityRow.setVisible(false);
+                sourceQualityRow.setManaged(false);
+                sourceFpsBox.getItems().setAll(15, 24, 30);
+            }
+        };
+        sourceTypeBox.valueProperty().addListener((obs, oldValue, newValue) -> updateSourceSelectionStatus.run());
+        videoInputBox.valueProperty().addListener((obs, oldValue, newValue) -> updateSourceSelectionStatus.run());
+        refreshVideoInputsButton.setOnAction(event -> {
+            refreshVideoInputs(videoInputBox, config.getSourceId());
+            updateSourceSelectionStatus.run();
+        });
+        updateSourceSelectionStatus.run();
+        ComboBox<Theme> themeBox = new ComboBox<>(availableThemes);
+        themeBox.setValue(availableThemes.stream().filter(t -> t.getId().equals(config.getThemeId())).findFirst().orElse(currentActiveTheme));
+        Spinner<Integer> portSpinner = new Spinner<>(1024, 65535, Math.max(1024, Math.min(65535, config.getBrowserPort())));
+        portSpinner.setEditable(true);
+        PasswordField pinField = new PasswordField();
+        pinField.setPromptText(isNew ? "Generate a PIN or enter 4–12 digits" : "Leave blank to keep current PIN");
+        CheckBox blankOnConnectBox = new CheckBox("Start blank (black)");
+        blankOnConnectBox.setSelected(config.isBlankOnConnect());
+
+        GridPane form = new GridPane();
+        form.setHgap(10);
+        form.setVgap(9);
+        form.setPadding(new Insets(10));
+        addConfigRow(form, 0, "Name", nameField);
+        addConfigRow(form, 1, "Output mode", modeBox);
+        addConfigRow(form, 2, "Display", displayChoiceBox);
+        addConfigRow(form, 3, "Video source", sourceTypeBox);
+        form.add(videoInputRow, 0, 4, 2, 1);
+        form.add(sourceSelectionStatus, 0, 5, 2, 1);
+        form.add(new Label("Video quality / frame rate:"), 0, 6);
+        form.add(sourceQualityRow, 1, 6);
+        addConfigRow(form, 7, "Projection theme", themeBox);
+        addConfigRow(form, 8, "Browser port", portSpinner);
+        addConfigRow(form, 9, "Viewer PIN", pinField);
+        form.add(blankOnConnectBox, 1, 10);
+        Label info = new Label("Connect to start the browser viewer. Video and lyrics/text opacity are controlled in the Projection Controller pane.");
+        info.setWrapText(true);
+        form.add(info, 0, 11, 2, 1);
+        dialog.getDialogPane().setContent(form);
+        dialog.getDialogPane().setPrefWidth(520);
+
+        Button okButton = (Button) dialog.getDialogPane().lookupButton(ButtonType.OK);
+        okButton.addEventFilter(javafx.event.ActionEvent.ACTION, event -> {
+            if (nameField.getText().isBlank()) {
+                showProjectionMessage(Alert.AlertType.WARNING, "Projection name is required.");
+                event.consume();
+                return;
+            }
+            if (projectionOutputConfigs.stream().anyMatch(existing -> existing != config && existing.getName().equalsIgnoreCase(nameField.getText().trim()))) {
+                showProjectionMessage(Alert.AlertType.WARNING, "Projection names must be unique.");
+                event.consume();
+                return;
+            }
+            if (modeBox.getValue() == ProjectionOutputConfig.Mode.STAGE_EXTENSION
+                    && (displayChoiceBox.getValue() == null || displayChoiceBox.getValue().screen == null)) {
+                showProjectionMessage(Alert.AlertType.WARNING, "Select an available display for Stage Extension mode.");
+                event.consume();
+                return;
+            }
+            if (modeBox.getValue() == ProjectionOutputConfig.Mode.BROWSER_VIDEO && themeBox.getValue() == null) {
+                showProjectionMessage(Alert.AlertType.WARNING, "Choose a theme for this browser projection.");
+                event.consume();
+                return;
+            }
+            if (sourceTypeBox.getValue() == ProjectionOutputConfig.SourceType.LOCAL_VIDEO_DEVICE
+                    && (videoInputBox.getValue() == null
+                    || "Saved input unavailable".equals(videoInputBox.getValue().name()))) {
+                showProjectionMessage(Alert.AlertType.WARNING, "Select a detected video input or choose No video source.");
+                event.consume();
+                return;
+            }
+            if (!pinField.getText().isEmpty() && !pinField.getText().matches("\\d{4,12}")) {
+                showProjectionMessage(Alert.AlertType.WARNING, "PIN must contain 4 to 12 digits.");
+                event.consume();
+                return;
+            }
+            int port = portSpinner.getValue();
+            if (projectionOutputConfigs.stream().anyMatch(existing -> existing != config && existing.getBrowserPort() == port)) {
+                showProjectionMessage(Alert.AlertType.WARNING, "Each browser projection must have a unique port. Choose another port.");
+                event.consume();
+            }
+        });
+
+        Optional<ButtonType> result = dialog.showAndWait();
+        if (result.isEmpty() || result.get() != ButtonType.OK) return;
+
+        config.setName(nameField.getText());
+        config.setMode(modeBox.getValue());
+        config.setDisplayId(displayChoiceBox.getValue() == null ? "" : displayChoiceBox.getValue().id);
+        if (config.getSourceType() != sourceTypeBox.getValue()) config.setSourceId("");
+        config.setSourceType(sourceTypeBox.getValue());
+        if (config.getSourceType() == ProjectionOutputConfig.SourceType.LOCAL_VIDEO_DEVICE
+                && videoInputBox.getValue() != null) config.setSourceId(videoInputBox.getValue().id());
+        if (config.getSourceType() != ProjectionOutputConfig.SourceType.NONE) {
+            VideoInputDiscovery.VideoMode videoMode = qualityBox.getValue();
+            if (videoMode != null) {
+                config.setVideoWidth(videoMode.width());
+                config.setVideoHeight(videoMode.height());
+            }
+            config.setVideoFrameRate(sourceFpsBox.getValue() == null ? 15 : sourceFpsBox.getValue());
+        }
+        config.setThemeId(themeBox.getValue() == null ? "" : themeBox.getValue().getId());
+        config.setBrowserPort(portSpinner.getValue());
+        config.setBlankOnConnect(blankOnConnectBox.isSelected());
+
+        char[] pin = pinField.getText().toCharArray();
+        String pinToShare = null;
+        try {
+            if (pin.length > 0) {
+                config.setViewerPin(pin);
+                pinToShare = new String(pin);
+            } else if (config.getMode() == ProjectionOutputConfig.Mode.BROWSER_VIDEO && !config.hasViewerPin()) {
+                pinToShare = generateViewerPin();
+                config.setViewerPin(pinToShare.toCharArray());
+            }
+        } catch (Exception e) {
+            showProjectionMessage(Alert.AlertType.ERROR, "PIN could not be configured: " + e.getMessage());
+            return;
+        } finally {
+            Arrays.fill(pin, '\0');
+            pinField.clear();
+        }
+
+        if (isNew) projectionOutputConfigs.add(config);
+        persistProjectionConfigurations();
+        BrowserProjectionServer activeServer = BrowserProjectionServer.get(config.getId());
+        if (activeServer != null) {
+            VideoInputCaptureService.attach(config, activeServer);
+            publishBrowserProjectionStates();
+        }
+        projectionOutputList.getSelectionModel().select(config);
+        updateProjectionOutputPaneStatus();
+        updateStageViewHeading();
+        updateCenterPreview();
+        if (pinToShare != null) {
+            Alert pinNotice = new Alert(Alert.AlertType.INFORMATION);
+            pinNotice.setTitle("Save Viewer PIN");
+            pinNotice.setHeaderText("Copy this PIN and share it with viewers");
+            pinNotice.setContentText("PIN: " + pinToShare + "\nIt is stored as a salted hash and cannot be shown again. You can set a new PIN by editing the configuration.");
+            pinNotice.showAndWait();
+        }
+        if (config.getMode() == ProjectionOutputConfig.Mode.BROWSER_VIDEO
+                && config.getSourceType() == ProjectionOutputConfig.SourceType.COMPANION_PHONE) {
+            if (!BrowserProjectionServer.isRunning(config.getId())) connectProjectionOutput();
+            if (BrowserProjectionServer.isRunning(config.getId())) pairPhoneVideoSource();
+        }
+    }
+
+    private static void addConfigRow(GridPane grid, int row, String label, javafx.scene.Node control) {
+        Label fieldLabel = new Label(label + ":");
+        grid.add(fieldLabel, 0, row);
+        grid.add(control, 1, row);
+        GridPane.setHgrow(control, javafx.scene.layout.Priority.ALWAYS);
+        if (control instanceof javafx.scene.control.Control c) c.setMaxWidth(Double.MAX_VALUE);
+    }
+
+    private List<DisplayChoice> getDisplayChoices() {
+        List<DisplayChoice> choices = new ArrayList<>();
+        int number = 1;
+        for (Screen screen : Screen.getScreens()) {
+            if (screen == Screen.getPrimary()) continue; // Never cover the operator's primary display.
+            javafx.geometry.Rectangle2D bounds = screen.getBounds();
+            String id = PraiseViewApp.screenIdentifier(screen);
+            String label = String.format(Locale.ROOT, "Display %d · %.0f × %.0f · (%+.0f, %+.0f)",
+                    number++, bounds.getWidth(), bounds.getHeight(), bounds.getMinX(), bounds.getMinY());
+            choices.add(new DisplayChoice(id, label, screen));
+        }
+        return choices;
+    }
+
+    private static final class DisplayChoice {
+        private final String id;
+        private final String label;
+        private final Screen screen;
+
+        private DisplayChoice(String id, String label, Screen screen) {
+            this.id = id;
+            this.label = label;
+            this.screen = screen;
+        }
+
+        @Override public String toString() { return label; }
+    }
+
+    private String generateViewerPin() {
+        SecureRandom random = new SecureRandom();
+        int value = 100000 + random.nextInt(900000);
+        return Integer.toString(value);
+    }
+
+    private void showProjectionMessage(Alert.AlertType type, String message) {
+        Alert alert = new Alert(type, message, ButtonType.OK);
+        alert.setHeaderText(null);
+        alert.showAndWait();
     }
 
     /**
@@ -2993,9 +4353,33 @@ public class MainController {
         ObservableList<SubItemDisplayItem> subItems = FXCollections.observableArrayList();
         ProjectionController proj = PraiseViewApp.getProjectionController();
 
-        if (item != null && proj != null) {
-            List<String> paginatedContent = proj.getCurrentProjectedItemPages();
-            boolean showTitleFirstSlide = proj.isSongTitleFirstSlideEnabled(item);
+        if (item != null) {
+            ProjectionOutputConfig selectedOutput = selectedProjectionOutput();
+            Theme selectedTheme = selectedOutput == null ? currentActiveTheme : availableThemes.stream()
+                    .filter(theme -> Objects.equals(theme.getId(), selectedOutput.getThemeId()))
+                    .findFirst().orElse(currentActiveTheme);
+            double fontSize = selectedTheme == null ? PREVIEW_FONT_SIZE : selectedTheme.getFontSize();
+            boolean showTitleFirstSlide = proj != null && proj.getCurrentProjectedItem() == item
+                    ? proj.isSongTitleFirstSlideEnabled(item)
+                    : item instanceof Song && selectedTheme != null && selectedTheme.isShowTitleAsFirstSlide();
+            List<String> paginatedContent = proj != null && proj.getCurrentProjectedItem() == item
+                    ? proj.getCurrentProjectedItemPages() : null;
+            if (paginatedContent == null || paginatedContent.isEmpty()) {
+                try {
+                    if (item instanceof Prayer prayer) {
+                        paginatedContent = prayer.paginateForDimensions(fontSize, 1600, 900);
+                    } else {
+                        int count = item.getSubItemCount(fontSize, 1600, 900);
+                        List<String> generatedPages = new java.util.ArrayList<>();
+                        for (int index = 0; index < count; index++) {
+                            generatedPages.add(item.getSubItemContent(index, fontSize, 1600, 900));
+                        }
+                        paginatedContent = generatedPages;
+                    }
+                } catch (Exception e) {
+                    AppLogger.log("MainController: Could not create sub-item list for '" + item.getTitle() + "': " + e.getMessage());
+                }
+            }
 
             if (showTitleFirstSlide) {
                 subItems.add(new SubItemDisplayItem(0, "Title", item.getTitle()));
@@ -3054,7 +4438,7 @@ public class MainController {
                     }
                 }
             });
-        } else {
+        } else if (currentSubItemList == null) {
             AppLogger.log("MainController: currentSubItemList is null, cannot update sub-item list.");
         }
     }
@@ -3206,6 +4590,34 @@ public class MainController {
             alert.setHeaderText("Could not open Connect Phone dialog");
             alert.setContentText("An error occurred while loading the connection dialog: " + e.getMessage());
             alert.showAndWait();
+        }
+    }
+
+    @FXML
+    private void pairPhoneVideoSource() {
+        ProjectionOutputConfig selected = selectedProjectionOutput();
+        if (selected == null || selected.getMode() != ProjectionOutputConfig.Mode.BROWSER_VIDEO
+                || selected.getSourceType() != ProjectionOutputConfig.SourceType.COMPANION_PHONE) return;
+        try {
+            PhoneRemoteServer remoteServer = PhoneRemoteServer.start(this);
+            FXMLLoader loader = new FXMLLoader(getClass().getResource("/com/praiseview/view/connect-phone-view.fxml"));
+            VBox root = loader.load();
+            ConnectPhoneController controller = loader.getController();
+            controller.setConnectionDetails(PhoneRemoteServer.findLocalIpAddress(), remoteServer.getPort(), selected.getId());
+
+            Stage stage = new Stage();
+            stage.setTitle("Pair Phone Camera · " + selected.getName());
+            stage.setScene(new javafx.scene.Scene(root));
+            stage.initOwner(scene.getWindow());
+            stage.initModality(Modality.APPLICATION_MODAL);
+            stage.setResizable(true);
+            stage.setWidth(380);
+            stage.setHeight(440);
+            stage.setOnHidden(event -> controller.dispose());
+            stage.showAndWait();
+        } catch (IOException e) {
+            AppLogger.log("Could not open phone camera pairing dialog: " + e.getMessage());
+            showProjectionMessage(Alert.AlertType.ERROR, "The phone camera pairing view could not be opened.");
         }
     }
 

@@ -91,6 +91,21 @@ public class ThemeEditorWizardController {
         }
     }
 
+    public void setThemeToEdit(Theme theme) {
+        if (theme == null) return;
+        Platform.runLater(() -> {
+            themeSelectionComboBox.getSelectionModel().select(theme);
+            selectedTheme = theme;
+            loadThemeProperties(theme);
+            themeSelectionContainer.setVisible(false);
+            themeSelectionContainer.setManaged(false);
+            stepsContainer.setVisible(true);
+            stepsContainer.setManaged(true);
+            currentStep = 0;
+            showStep(1);
+        });
+    }
+
     @FXML
     public void initialize() {
         // Initialize font combos
@@ -434,6 +449,22 @@ public class ThemeEditorWizardController {
     private void handleDeleteTheme() {
         Theme themeToDelete = themeSelectionComboBox.getSelectionModel().getSelectedItem();
         if (themeToDelete != null) {
+            if ("Default Theme".equalsIgnoreCase(themeToDelete.getName())) {
+                Alert alert = new Alert(Alert.AlertType.INFORMATION);
+                alert.setTitle("Default Theme Protected");
+                alert.setHeaderText("The default theme cannot be deleted");
+                alert.setContentText("Create or select another theme to use instead.");
+                alert.showAndWait();
+                return;
+            }
+            if (mainController.getAvailableThemes().size() <= 1) {
+                Alert alert = new Alert(Alert.AlertType.INFORMATION);
+                alert.setTitle("Theme Required");
+                alert.setHeaderText("At least one theme must remain");
+                alert.setContentText("Create another theme before deleting this one.");
+                alert.showAndWait();
+                return;
+            }
             Alert alert = new Alert(Alert.AlertType.CONFIRMATION);
             alert.setTitle("Delete Theme");
             alert.setHeaderText("Delete '" + themeToDelete.getName() + "'?");
@@ -441,6 +472,7 @@ public class ThemeEditorWizardController {
 
             Optional<ButtonType> result = alert.showAndWait();
             if (result.isPresent() && result.get() == ButtonType.OK) {
+                if (!mainController.reassignProjectionThemeReferences(themeToDelete)) return;
                 mainController.getAvailableThemes().remove(themeToDelete);
                 mainController.saveThemes();
                 if (mainController.getCurrentActiveTheme() == themeToDelete) {

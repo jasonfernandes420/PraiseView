@@ -31,6 +31,9 @@ _Manage worship content seamlessly from one intuitive interface_
 -  **Phone Remote Control** - Control presentations from your Android mobile device
 -  **Theme System** - Customize the look and feel with custom backgrounds, fonts, and colors
 -  **Service Planning** - Create and manage service orders with drag-and-drop simplicity
+-  **Projection Controller** - Manage named Stage Extension and Browser Video outputs with independent themes
+-  **Local Browser Projection** - Share a PIN-protected `/webview` page and optional camera/Companion video on the same network
+-  **YouTube Live Output** - Temporarily disabled while performance is being reworked
 
 == Why Choose PraiseView?
 
@@ -96,12 +99,15 @@ See exactly what will be projected before displaying it on the main screen. This
 Save your services to reuse them for future worship dates. Load previously saved services instantly.
 
 === Projection Modes
-- **Normal** - Display content on projection screen
-- **Blackout** - Show black screen during transitions or prayers
-- **Clear** - Show only the logo/branding
+- **Stage Extension** - Connect a configured output to an extended display
+- **Browser Video Projection** - Connect a PIN-protected browser output, with an optional camera/video source
+- **Blackout / Clear** - Preserve lyric-only behavior with no browser video source; with a source, show full-opacity video without lyrics
 
 === Multi-Monitor Support
-Automatically detects secondary monitors and displays projection content across your setup.
+Choose a detected non-primary display in a Stage Extension configuration. Saved Stage Extensions reconnect at startup when their displays are available.
+
+=== YouTube Live
+YouTube streaming is temporarily disabled while its performance is being reworked. This does not affect local same-network Browser Video projection.
 
 == Community & Support
 

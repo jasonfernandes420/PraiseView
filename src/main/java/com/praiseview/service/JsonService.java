@@ -47,6 +47,15 @@ public class JsonService {
         }
     }
 
+    public List<Song> importSongs(byte[] json) {
+        try {
+            return mapper.readValue(json, mapper.getTypeFactory().constructCollectionType(List.class, Song.class));
+        } catch (Exception e) {
+            com.praiseview.util.AppLogger.log("Could not parse song import data: " + e.getMessage());
+            return null;
+        }
+    }
+
     public void exportPrayers(List<Prayer> prayersList, File file) {
         try {
             mapper.writer(printer).writeValue(file, prayersList);
@@ -64,6 +73,15 @@ public class JsonService {
             return prayers;
         } catch (Exception e) {
             e.printStackTrace();
+            return null;
+        }
+    }
+
+    public List<Prayer> importPrayers(byte[] json) {
+        try {
+            return mapper.readValue(json, mapper.getTypeFactory().constructCollectionType(List.class, Prayer.class));
+        } catch (Exception e) {
+            com.praiseview.util.AppLogger.log("Could not parse prayer import data: " + e.getMessage());
             return null;
         }
     }

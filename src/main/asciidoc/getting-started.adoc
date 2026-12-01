@@ -37,27 +37,40 @@ When you open PraiseView for the first time, it will:
 - ✅ Check for the latest updates
 - ✅ Create a database for your content
 - ✅ Initialize default themes
-- ✅ Set up the projection screen (if connected)
+- ✅ Restore a saved Stage Extension if its configured display is available
 
 [TIP]
-PraiseView detects a projector connected before or after the app starts. The status light beside **Stage View** is green when a second display is available and red when it is not.
+Connect a projector to the computer and set Windows display mode to **Extend** before adding a Stage Extension. PraiseView does not automatically take over an unconfigured display.
 
 == Your First Look: Main Window Layout
 
-The PraiseView interface is organized into logical sections:
+The main window keeps the Theme Selector and Projection Controller in a full-height right column. The library stays at its normal height beneath the Service Planner and Stage View, ending before the right column.
 
 image::../images/asidocs/panels.jpg[Main Interface Panels, align=center]
 
-=== The Four Main Areas
+=== Main Window Areas
 
 [cols="1,3", options="header"]
 |===
 | Area | Purpose
-| **Left Panel** | Service Planner - Your worship service order (which songs, prayers, etc.)
-| **Center Panel** | Stage View - Preview of what appears on projector
-| **Right Panel** | Themes - Visual designs for your projections
-| **Bottom Panel** | Content Library - Tabs for Songs, Prayers, Images, Videos, Audio, PowerPoint
+| **Left** | Service Planner - arrange the order of songs, prayers, and media
+| **Center** | Stage View, navigation controls, and the selected item's verses/pages
+| **Right** | Themes and Projection Controller - manage independent output settings
+| **Bottom** | Content Library - Songs, Prayers, Texts, Images, Videos, Audio, and PPT tabs; spans the planner and Stage View, not the right column
 |===
+
+=== Configure a Projection Output
+
+Use the **Projector Controller** pane on the right. Select **Add Projection**, give it a unique name, then choose an output mode:
+
+* **Stage Extension**: choose an available non-primary display and theme. Save and click **Connect**. A saved extension returns when PraiseView starts if its display is still available.
+* **Browser Video Projection**: choose a theme, a source (no video, detected camera/capture device, or Wireless phone/Companion), source quality and frame rate, a port, and a viewer PIN. Local camera quality choices come from that device's reported resolutions. Phone choices are sent to Companion when it pairs. The default port is **8765**. Leave a new output's PIN blank to generate one, then copy it from the one-time message after saving. Connect the output to show its browser URL and port.
+
+Open the displayed `http://<computer-ip>:<port>/webview` address from another device on the same local network. Enter the viewer PIN and use the page's **Full screen** button. If you choose **Wireless phone (Companion)**, saving the output starts it and opens the Camera Source QR window automatically. Copy the viewer PIN, choose **Camera source** in Companion, scan the QR, and enter the PIN; the QR window closes when the phone camera connects. If the phone disconnects, use **Pair phone camera** to open a new pairing window. This camera setup is separate from **Help > Connect Phone**, which pairs the phone remote.
+
+For Companion, choose **480p**, **720p**, or **1080p**, and **15 fps** or **24 fps**, in the projection configuration. PraiseView applies those settings when the phone pairs. Higher settings need more device processing and network capacity; if video stutters, reduce the resolution or frame rate.
+
+Browser Video controls include per-output video and lyric/text opacity. YouTube streaming is temporarily disabled while its performance is being reworked. Local browser projection remains available on the same network.
 
 === Menu Bar Quick Reference
 
@@ -230,14 +243,14 @@ Make your projection visually appealing with the new theme editor wizard:
 
 === View Default Themes
 
-1. **Right panel** - Shows available themes and dropdown
-2. **Select from dropdown** - Choose a theme to apply
-3. **Preview** - Changes appear in center panel immediately
-4. **Apply** - Theme applies to current and future items
+1. **Right panel** - Select a theme from the Themes list
+2. **Preview** - The current selection appears in Stage View
+3. **Assign per output** - Edit a projection and choose its theme; separate outputs can use different themes
+4. Use the Themes pane's **Add**, **Edit**, and **Delete** icon buttons to manage user-created themes
 
 === Create Your Own Theme
 
-1. Click **+ Create New Theme** button
+1. Click the **Add** icon in the Themes pane
 2. **Theme Editor Wizard Opens** with 4 steps:
 
 ==== Step 1: Background Selection
@@ -395,8 +408,8 @@ Avoid these common issues:
 ❌ **Not previewing before projecting**::
   Always check the center (Stage View) panel before clicking Project.
 
-✅ **Connecting a projection screen after starting PraiseView**::
-  This is supported. PraiseView detects the new display, switches the live projection to it automatically, and keeps the current item visible.
+✅ **Connecting a projection screen**::
+  Set Windows to **Extend**, add a Stage Extension in the Projector Controller, select the detected display, and click **Connect**. A detected display is not used until it is configured.
 
 ❌ **Using very small fonts**::
   Remember: people in the back of the room need to read it. Use at least 40pt font.

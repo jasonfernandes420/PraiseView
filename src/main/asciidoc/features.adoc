@@ -198,13 +198,30 @@ image::../images/asidocs/stage-view.png[Stage View Preview, align=center]
 
 === Projection Screen Control
 
-Control what appears on the main display:
-- **Project** - Show selected item
-- **Blackout** - Black screen (for transitions, prayer)
-- **Clear** - Logo/branding only
-- **Fade transitions** - Smooth transitions between content
-- **Screen availability light** - Green when a projector/second display is detected; red when projection is using windowed mode
-- **Automatic display switching** - Connect or disconnect a projector while PraiseView is running and the projection moves to the appropriate display automatically
+Use the Stage View and its controls to preview and operate the currently selected output:
+- **Project** - Show the selected item
+- **Previous / Next** - Navigate verses and pages
+- **Blackout / Clear** - Apply the current stage action
+- **Output status light** - Green when the selected output is connected; red when disconnected or its display is unavailable
+- **Configured outputs** - Select Stage Extension or Browser Video outputs in the Projection Controller; PraiseView does not automatically take over unconfigured displays
+
+=== Projection Controller
+
+The right-hand Projection Controller sits below Themes and manages output configurations independently:
+- **Stage Extension** - Extends the standard PraiseView output to a selected non-primary display. Configure Windows display mode as Extend, then connect the output.
+- **Browser Video Projection** - Hosts a local `/webview` page with lyrics/text and an optional live camera/capture or Companion phone source.
+- **Per-output themes** - Assign a theme to each output; selecting an output shows its background, text, and current projection in Stage View.
+- **Browser access** - Default port is 8765, with a nearby-port fallback if occupied. Viewers on the same network open `http://<computer-ip>:<port>/webview` and enter the configured PIN.
+- **Source opacity** - Video and lyrics/text opacity are adjusted independently for each Browser Video output.
+- **Blank / Unblank** - Blank shows black on the selected output and does not blank other outputs.
+
+The browser viewer is read-only and PIN-gated. Camera/video inputs can be refreshed in the output configuration; local camera quality choices come from the device's reported resolutions. Selecting **Wireless phone (Companion)** offers 480p, 720p, and 1080p presets with 15 or 24 fps, which PraiseView sends to Companion when it pairs. Higher settings require more processing and network capacity. Selecting the phone source and saving connects the browser output and opens its Camera Source QR window. Choose **Camera source** in Companion, scan the QR, and enter the output's viewer PIN; the window closes after authorization. If the phone disconnects, **Pair phone camera** opens a new pairing window. Camera pairing is separate from phone remote-control pairing. Without a video source, the browser view remains lyric/text only. With a source, Blackout and Clear show full-opacity video without lyrics.
+
+=== YouTube Live Output
+
+YouTube streaming is temporarily disabled while its performance is being reworked. The existing RTMP(S) encoder implementation and dependencies remain in the project, but its operator controls and frame capture path are inactive. This does not affect local Browser Video projections.
+
+The stream controls will return after the encoder and frame pipeline are adjusted to avoid slowing projection controls.
 
 === Display Modes
 
@@ -285,10 +302,10 @@ Themes appear behind all content:
 
 ==== Theme Selection
 
-- **Dropdown menu** - Select from available themes
-- **Theme list** - View all created themes
-- **Apply instantly** - Selected theme applies to current and future projections
-- **Multiple themes** - Create themes for different seasons/services
+- **Theme list** - Select and preview themes in the right-hand Themes pane
+- **Add / Edit / Delete** - Manage user themes with the pane's icon buttons
+- **Per-output assignment** - Choose each output's theme in its configuration
+- **Independent appearance** - Changing one output's assigned theme does not change other outputs
 
 ==== Text Styling Options
 
@@ -355,8 +372,6 @@ Control presentations from your phone:
 - **Same network** - Phone and desktop on same WiFi
 - **Real-time sync** - Updates instantly
 - **PraiseView Companion** - Download from Google Play Store
-
-image::../images/asidocs/phone-remote.jpg[Phone Remote, align=center]
 
 === Phone Capabilities
 
