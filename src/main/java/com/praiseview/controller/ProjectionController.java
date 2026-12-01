@@ -49,6 +49,7 @@ public class ProjectionController {
     @FXML private MediaView themeBackgroundMediaView;
 
     private MediaPlayer itemMediaPlayer; // For video/audio playback of content items
+    private boolean muteItemAudio;
     private MediaPlayer themeBackgroundMediaPlayer; // For video playback of theme backgrounds
 
     public double currentFontSize = 62.0; // Made public for MainController to access
@@ -432,6 +433,7 @@ public class ProjectionController {
                     try {
                         Media media = new Media(mediaFile.toURI().toString());
                         itemMediaPlayer = new MediaPlayer(media);
+                        if (muteItemAudio) itemMediaPlayer.setVolume(0.0);
                         itemMediaPlayer.setCycleCount(MediaPlayer.INDEFINITE); // Loop video/audio
                         itemMediaPlayer.play(); // Explicitly play the media
                         AppLogger.log("ProjectionController: " + item.getType() + " started successfully.");
@@ -581,6 +583,11 @@ public class ProjectionController {
         } else {
             AppLogger.log("ProjectionController: No item media player available to play/pause.");
         }
+    }
+
+    public void setMuteItemAudio(boolean mute) {
+        muteItemAudio = mute;
+        if (itemMediaPlayer != null) itemMediaPlayer.setVolume(mute ? 0.0 : 1.0);
     }
 
     /**

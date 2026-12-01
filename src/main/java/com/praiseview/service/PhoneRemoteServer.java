@@ -3,8 +3,10 @@ package com.praiseview.service;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.praiseview.controller.MainController;
+import com.praiseview.service.BrowserProjectionServer;
 import com.praiseview.model.ServiceListDTO;
 import com.praiseview.model.VerseListDTO;
+import com.praiseview.model.ProjectionOutputConfig;
 import com.praiseview.util.AppLogger;
 import javafx.application.Platform;
 import org.java_websocket.WebSocket;
@@ -12,6 +14,9 @@ import org.java_websocket.handshake.ClientHandshake;
 import org.java_websocket.server.WebSocketServer;
 
 import java.net.*;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.Arrays;
 import java.util.Enumeration;
 import java.util.Map;
 import java.util.Set;
@@ -28,6 +33,8 @@ public class PhoneRemoteServer extends WebSocketServer {
     public static final int DEFAULT_PORT = 8080;
     public static final String PATH = "/praiseview";
     private static final long COMMAND_DEBOUNCE_MS = 100; // Debounce rapid commands
+    private static final byte[] PHONE_AUDIO_MAGIC = {'P', 'V', 'A', 'U'};
+    private static final int MAX_PHONE_AUDIO_PACKET_BYTES = 64 * 1024;
 
     private static PhoneRemoteServer instance;
 
@@ -35,9 +42,13 @@ public class PhoneRemoteServer extends WebSocketServer {
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final AtomicInteger connectionCount = new AtomicInteger(0);
     private final Set<Consumer<Integer>> connectionListeners = ConcurrentHashMap.newKeySet();
+    private final Set<Consumer<String>> videoSourceConnectionListeners = ConcurrentHashMap.newKeySet();
     private final Set<WebSocket> connectedClients = ConcurrentHashMap.newKeySet();
     private final Map<WebSocket, ScheduledFuture<?>> pingTasks = new ConcurrentHashMap<>();
     private final Map<WebSocket, Long> lastCommandTime = new ConcurrentHashMap<>(); // For debouncing
+    private final Map<WebSocket, String> authorizedVideoSources = new ConcurrentHashMap<>();
+    private final Map<WebSocket, Long> lastVideoFrameAt = new ConcurrentHashMap<>();
+    private final Map<String, VideoAuthAttempts> videoAuthAttempts = new ConcurrentHashMap<>();
 
     private final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(1, r -> {
         Thread t = new Thread(r, "PraiseView-Ping");
@@ -103,6 +114,10 @@ public class PhoneRemoteServer extends WebSocketServer {
         pingTasks.values().forEach(task -> task.cancel(true));
         pingTasks.clear();
         lastCommandTime.clear();
+        authorizedVideoSources.forEach((connection, configId) -> BrowserProjectionServer.companionDisconnected(configId));
+        authorizedVideoSources.clear();
+        lastVideoFrameAt.clear();
+        videoAuthAttempts.clear();
         try {
             super.stop();
         } catch (Exception ignored) {}
@@ -190,6 +205,13 @@ public class PhoneRemoteServer extends WebSocketServer {
             pingTask.cancel(true);
         }
         lastCommandTime.remove(conn); // Clean up debounce tracking
+        String videoConfigId = authorizedVideoSources.remove(conn);
+        lastVideoFrameAt.remove(conn);
+        if (videoConfigId != null) {
+            BrowserProjectionServer.companionDisconnected(videoConfigId);
+            YouTubeStreamingService.companionAudioUnavailable(videoConfigId);
+            mainController.refreshCompanionAudioSourceChoices();
+        }
         int count = Math.max(0, connectionCount.decrementAndGet());
         notifyConnectionListeners(count);
 
@@ -199,6 +221,8 @@ public class PhoneRemoteServer extends WebSocketServer {
 
     @Override
     public void onMessage(WebSocket conn, String message) {
+        if (handleVideoAuthorization(conn, message)) return;
+        if (handlePhoneAudioStatus(conn, message)) return;
         if (message.trim().toLowerCase().contains("ping")) {
             conn.send("{\"type\":\"pong\"}");
             return;
@@ -226,6 +250,164 @@ public class PhoneRemoteServer extends WebSocketServer {
         });
     }
 
+    private boolean handlePhoneAudioStatus(WebSocket conn, String message) {
+        try {
+            var node = objectMapper.readTree(message);
+            if (node == null || !"phone_audio_status".equals(node.path("type").asText())) return false;
+            String configId = authorizedVideoSources.get(conn);
+            String status = node.path("status").asText("");
+            if (configId != null && ("permission_denied".equals(status) || "failed".equals(status))) {
+                YouTubeStreamingService.companionAudioUnavailable(configId);
+            }
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private boolean handleVideoAuthorization(WebSocket conn, String message) {
+        try {
+            var node = objectMapper.readTree(message);
+            if (node == null || !"video_source_auth".equals(node.path("type").asText())) return false;
+            String configId = node.path("projectionId").asText("");
+            String remoteIp = conn.getRemoteSocketAddress() == null || conn.getRemoteSocketAddress().getAddress() == null
+                    ? "unknown" : conn.getRemoteSocketAddress().getAddress().getHostAddress();
+            VideoAuthAttempts attempts = videoAuthAttempts.computeIfAbsent(remoteIp, ignored -> new VideoAuthAttempts());
+            long now = System.currentTimeMillis();
+            synchronized (attempts) {
+                if (attempts.blockedUntil > now) {
+                    conn.send("{\"type\":\"video_source_status\",\"status\":\"rate_limited\"}");
+                    return true;
+                }
+                if (now - attempts.windowStartedAt >= 60_000) {
+                    attempts.failures = 0;
+                    attempts.windowStartedAt = now;
+                }
+            }
+            char[] pin = node.path("pin").asText("").toCharArray();
+            boolean authorized = BrowserProjectionServer.verifyCompanionPin(configId, pin);
+            Arrays.fill(pin, '\0');
+            if (authorized) {
+                synchronized (attempts) {
+                    attempts.failures = 0;
+                    attempts.blockedUntil = 0;
+                    attempts.windowStartedAt = now;
+                }
+                boolean busy = authorizedVideoSources.entrySet().stream()
+                        .anyMatch(entry -> !entry.getKey().equals(conn) && configId.equals(entry.getValue()));
+                if (busy) {
+                    conn.send("{\"type\":\"video_source_status\",\"status\":\"source_already_connected\"}");
+                    return true;
+                }
+                String previous = authorizedVideoSources.put(conn, configId);
+                if (previous != null && !previous.equals(configId)) BrowserProjectionServer.companionDisconnected(previous);
+                ProjectionOutputConfig config = mainController.getProjectionOutputConfig(configId);
+                if (config != null) sendCompanionVideoSettings(conn, config);
+                conn.send("{\"type\":\"video_source_status\",\"status\":\"authorized\"}");
+                notifyVideoSourceConnected(configId);
+                mainController.refreshCompanionAudioSourceChoices();
+            } else {
+                boolean rateLimited;
+                synchronized (attempts) {
+                    attempts.failures++;
+                    if (attempts.failures >= 5) attempts.blockedUntil = now + 60_000;
+                    rateLimited = attempts.blockedUntil > now;
+                }
+                conn.send(rateLimited
+                        ? "{\"type\":\"video_source_status\",\"status\":\"rate_limited\"}"
+                        : "{\"type\":\"video_source_status\",\"status\":\"unauthorized\"}");
+            }
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    @Override
+    public void onMessage(WebSocket conn, ByteBuffer message) {
+        String configId = authorizedVideoSources.get(conn);
+        if (configId == null) {
+            conn.send("{\"type\":\"video_source_status\",\"status\":\"authorization_required\"}");
+            return;
+        }
+        if (message != null && message.remaining() >= PHONE_AUDIO_MAGIC.length
+                && message.get(message.position()) == PHONE_AUDIO_MAGIC[0]
+                && message.get(message.position() + 1) == PHONE_AUDIO_MAGIC[1]
+                && message.get(message.position() + 2) == PHONE_AUDIO_MAGIC[2]
+                && message.get(message.position() + 3) == PHONE_AUDIO_MAGIC[3]) {
+            handlePhoneAudioFrame(configId, message);
+            return;
+        }
+        long now = System.currentTimeMillis();
+        long previousFrameAt = lastVideoFrameAt.getOrDefault(conn, 0L);
+        // Companion camera sources may run at up to 24 fps (about 41 ms/frame).
+        if (now - previousFrameAt < 40) return;
+        lastVideoFrameAt.put(conn, now);
+        if (message == null || message.remaining() < 4 || message.remaining() > 8 * 1024 * 1024) {
+            conn.send("{\"type\":\"video_source_status\",\"status\":\"invalid_frame\"}");
+            return;
+        }
+        byte[] frame = new byte[message.remaining()];
+        message.get(frame);
+        boolean jpeg = (frame[0] & 0xff) == 0xff && (frame[1] & 0xff) == 0xd8
+                && (frame[frame.length - 2] & 0xff) == 0xff && (frame[frame.length - 1] & 0xff) == 0xd9;
+        if (jpeg) BrowserProjectionServer.publishCompanionFrame(configId, frame);
+        Arrays.fill(frame, (byte) 0);
+        if (!jpeg) conn.send("{\"type\":\"video_source_status\",\"status\":\"invalid_frame\"}");
+    }
+
+    private void handlePhoneAudioFrame(String configId, ByteBuffer message) {
+        ByteBuffer packet = message.slice().order(ByteOrder.LITTLE_ENDIAN);
+        if (packet.remaining() < 9 || packet.remaining() > MAX_PHONE_AUDIO_PACKET_BYTES) return;
+        packet.position(PHONE_AUDIO_MAGIC.length);
+        int sampleRate = packet.getInt();
+        int channels = Byte.toUnsignedInt(packet.get());
+        int payloadLength = packet.remaining();
+        if (sampleRate != 16_000 || channels != 1 || payloadLength < 2 || (payloadLength & 1) != 0) return;
+        byte[] pcm = new byte[payloadLength];
+        packet.get(pcm);
+        try {
+            YouTubeStreamingService.submitCompanionAudio(configId, sampleRate, channels, pcm);
+        } finally {
+            Arrays.fill(pcm, (byte) 0);
+        }
+    }
+
+    public void setCompanionAudioCaptureEnabled(String configId, boolean enabled) {
+        String json;
+        try {
+            json = objectMapper.writeValueAsString(Map.of(
+                    "type", "audio_capture_control",
+                    "enabled", enabled));
+        } catch (JsonProcessingException e) {
+            return;
+        }
+        authorizedVideoSources.forEach((connection, connectedConfigId) -> {
+            if (configId.equals(connectedConfigId) && connection.isOpen()) {
+                try { connection.send(json); } catch (Exception ignored) { }
+            }
+        });
+    }
+
+    private void sendCompanionVideoSettings(WebSocket connection, ProjectionOutputConfig config) {
+        try {
+            String resolution = config.getVideoWidth() >= 1920 ? "1080p"
+                    : config.getVideoWidth() >= 1280 ? "720p" : "480p";
+            connection.send(objectMapper.writeValueAsString(Map.of(
+                    "type", "video_capture_settings",
+                    "resolution", resolution,
+                    "fps", config.getVideoFrameRate())));
+        } catch (Exception ignored) { }
+    }
+
+    public boolean isVideoSourceConnected(String configId) {
+        return configId != null && authorizedVideoSources.containsValue(configId);
+    }
+
+    public Set<String> getConnectedVideoSourceIds() {
+        return Set.copyOf(authorizedVideoSources.values());
+    }
+
     @Override
     public void onError(WebSocket conn, Exception ex) {
         if (conn != null) {
@@ -242,10 +424,24 @@ public class PhoneRemoteServer extends WebSocketServer {
         AppLogger.log("Phone remote WebSocket server started successfully");
     }
 
+    private static final class VideoAuthAttempts {
+        private int failures;
+        private long blockedUntil;
+        private long windowStartedAt;
+    }
+
     private void notifyConnectionListeners(int count) {
         for (Consumer<Integer> listener : connectionListeners) {
             try {
                 listener.accept(count);
+            } catch (Exception ignored) {}
+        }
+    }
+
+    private void notifyVideoSourceConnected(String configId) {
+        for (Consumer<String> listener : videoSourceConnectionListeners) {
+            try {
+                listener.accept(configId);
             } catch (Exception ignored) {}
         }
     }
@@ -289,6 +485,14 @@ public class PhoneRemoteServer extends WebSocketServer {
 
     public void removeConnectionListener(Consumer<Integer> listener) {
         connectionListeners.remove(listener);
+    }
+
+    public void addVideoSourceConnectionListener(Consumer<String> listener) {
+        videoSourceConnectionListeners.add(listener);
+    }
+
+    public void removeVideoSourceConnectionListener(Consumer<String> listener) {
+        videoSourceConnectionListeners.remove(listener);
     }
 
     public int getConnectionCount() {

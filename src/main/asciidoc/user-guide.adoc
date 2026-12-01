@@ -18,14 +18,14 @@ This guide is organized by task. Use the table of contents on the left to naviga
 [.ui-section]
 *Main Application Layout*
 
-The PraiseView interface is divided into four main areas:
+The operator window is arranged in three working columns, with the library below the planner and Stage View:
 
-image::../images/asidocs/interface-layout.jpg[Interface Layout, align=center]
+image::../images/asidocs/interface-layout.png[Interface Layout, align=center]
 
-- **Left Panel**: Service Order (Planner) - Your worship service sequence
-- **Center Panel**: Stage View - Live preview of what's being projected
-- **Right Panel**: Themes and Controls - Visual themes and display options
-- **Bottom Panel**: Library Tabs - Access all your content (Songs, Prayers, Media, etc.)
+- **Left Panel**: Service Planner and current service order
+- **Center Panel**: Stage View, projection controls, and current item verses/pages
+- **Right Panel**: Themes above the Projection Controller; this column uses the full window height
+- **Bottom Library**: Songs, Prayers, Texts, Images, Videos, Audio, and PPT tabs, beneath the planner and Stage View only
 
 == Creating a Service
 
@@ -221,14 +221,51 @@ Drag items from any library tab to the service order:
 
 Or double-click an item to start from that point.
 
-=== Projection Screen Status and Automatic Switching
+=== Projection Screen Status
 
-The Stage View heading shows the current projection-screen status:
+The status light beside Stage View describes the projection selected in the Projection Controller:
 
-- **Green light**: A second display/projector is detected. PraiseView shows the live projection full-screen on that display.
-- **Red light**: No second display is detected. The live projection is available in a separate window on the computer instead.
+- **Green light**: The selected output is connected.
+- **Red light**: The selected output is disconnected or its configured display is unavailable.
 
-You can connect or disconnect a projector while PraiseView is open. When a projector becomes available, PraiseView automatically closes the windowed projection, opens it on the projector, and restores the current item and page. If the projector is disconnected, it returns the projection to windowed mode.
+PraiseView does not automatically use every detected display. Configure a Stage Extension in the Projection Controller and connect it. A saved Stage Extension is restored when PraiseView starts if its display is available. Set the operating system display mode to **Extend** before connecting.
+
+=== Managing Projection Outputs
+
+The **Projection Controller** is on the right side of the main window, below **Themes**. Select an output to show its status and controls. Use the toolbar buttons to add, edit, delete, connect, disconnect, blank/unblank, open, or copy a browser projection.
+
+==== Add a Stage Extension
+
+1. Choose **Add Projection** and enter a unique name.
+2. Set **Output mode** to **Stage Extension**.
+3. Choose the detected non-primary display and an independent projection theme.
+4. Save, select the output, and choose **Connect**. The Stage View heading follows the selected projection.
+
+If no extendable display is listed, connect the projector and choose **Extend** in Windows Display Settings, then reopen the configuration.
+
+==== Add a Browser Video Projection
+
+1. Choose **Add Projection**, enter a unique name, and set **Output mode** to **Browser Video Projection**.
+2. Assign a theme. Under **Video source**, choose **No video source**, **Camera / video input**, or **Wireless phone (Companion)**. Set source quality and frame rate. Local camera quality choices use the resolutions reported by the selected device; phone presets are sent to Companion when it pairs.
+3. For a local camera or capture card, choose a detected device. Use **Refresh** if you connect it after opening the dialog.
+4. Choose a browser port (default **8765**) and set a 4–12 digit viewer PIN. If the PIN is left blank for a new browser output, PraiseView generates one and shows it once after saving. Copy it then; it is stored as a salted hash and cannot be displayed again. Edit the output to set a replacement PIN.
+5. Save and choose **Connect**. If the port is busy, PraiseView tries nearby ports and displays the port it selected.
+6. The right pane shows the complete viewer URL. It has the form `http://<computer-ip>:<port>/webview`, for example `http://192.168.1.25:8765/webview`.
+
+Open that URL on a device on the same local network. Enter the viewer PIN, then use **Full screen** on the viewer page. The browser viewer is read-only. The local viewer does not require cloud relay or public internet access; a firewall may need to allow PraiseView on the local network.
+
+[IMPORTANT]
+The `/webview` service is designed for same-network use. Do not expose its HTTP port to the public internet with router port forwarding. Viewer sessions expire after one hour and are revoked when the output disconnects. Five incorrect PIN attempts from the same client address trigger a one-minute cooldown.
+
+For a phone camera, choose **Wireless phone (Companion)** and save the output. PraiseView connects the Browser Video output and opens its Camera Source QR window automatically. Copy the viewer PIN if PraiseView shows it, choose **Camera source** in Companion, scan the QR, enter the PIN, then allow camera access. The QR window closes after the phone camera is authorized. If the phone disconnects, use **Pair phone camera** in the Projection Controller to open a new pairing window. This is separate from **Help > Connect Phone**, which pairs the remote-control feature.
+
+For Companion, choose **480p**, **720p**, or **1080p** and **15 fps** or **24 fps** in the projection configuration. PraiseView applies these settings when the phone pairs. Video conversion and Wi-Fi bandwidth limit the practical frame rate; if the picture stutters, lower the resolution or frame rate. Keep Companion open in the foreground while sending video.
+
+The Projection Controller shows the source and viewer status. The **Video opacity** and **Lyrics / text opacity** sliders are per Browser Video output. Blackout and Clear keep the current lyric-only behavior when there is no video source; with a source attached, both show full-opacity video without lyrics. **Blank** displays black on that output only; **Unblank** restores its current content.
+
+==== YouTube Live from Browser Video
+
+YouTube streaming is temporarily disabled while its performance is being reworked. The YouTube controls and frame capture path are inactive; local same-network Browser Video projection continues to work.
 
 === Navigation Controls
 
@@ -249,7 +286,7 @@ You can connect or disconnect a projector while PraiseView is open. When a proje
 ==== Screen Controls
 
 - **Blackout**: Show black screen (with fade)
-- **Clear**: Show logo or empty screen
+- **Clear**: Clear the current stage content using PraiseView's clear behavior
 
 == Multimedia
 
@@ -320,10 +357,10 @@ Result: Displays as 3 slides that can be navigated.
 
 === Applying Themes
 
-1. Go to the **Themes** panel on the right
-2. Use the theme dropdown to select a theme
-3. The theme background applies to all projections instantly
-4. Switch between themes anytime during service
+1. Select a theme in the **Themes** pane on the right.
+2. Use **Add**, **Edit**, or **Delete** in that pane to manage user themes. Built-in themes cannot be deleted or edited directly.
+3. Assign an output's theme in its Projection Controller configuration. Each output keeps its own assigned theme; selecting an output previews that output's theme in Stage View.
+4. Editing a shared theme updates outputs that use it. Changing an output's theme does not change other outputs.
 
 === Theme Options
 
@@ -334,7 +371,7 @@ Result: Displays as 3 slides that can be navigated.
 
 === Creating Custom Themes - Step-by-Step Wizard
 
-Click **+ Create New Theme** to open the theme editor with a professional 4-step wizard:
+Click the **Add** icon in the Themes pane to open the theme editor wizard:
 
 ==== Step 1: Background Selection
 
@@ -375,20 +412,24 @@ Click **+ Create New Theme** to open the theme editor with a professional 4-step
 3. **Apply theme**: Click to save and apply
 4. **Back navigation**: Click **← Previous** to return and adjust any step
 
-=== Theme Selection Dropdown
+=== Theme Selection List
 
-- **Available themes**: All created themes appear in dropdown
-- **Quick switching**: Select theme to apply instantly
-- **Current theme**: Highlighted in the list
-- **Reusable**: Use themes across multiple services
+- **Available themes**: Select from the list in the Themes pane
+- **Main stage theme**: Selecting a theme changes the stage's current theme
+- **Output themes**: Configured projection outputs keep their own assigned theme until you change it in that output's settings
+- **Reusable**: Assign the same theme to any number of outputs
 
 === Edit Existing Themes
 
-1. Select theme from dropdown
-2. Click **Edit Theme**
+1. Select the theme in the Themes list
+2. Click the **Edit** icon
 3. Wizard opens with current settings
 4. Make changes to any of the 4 steps
 5. Click **Finish** to save changes
+
+=== Deleting Themes
+
+Select a user-created theme and click the **Delete** icon. Confirm the action. Built-in themes are protected. If the theme is assigned to outputs, choose a replacement theme before deletion.
 
 == Phone Remote Control
 Download the PraiseView Companion App from Google Play Store
@@ -459,11 +500,34 @@ Make sure the file chooser filter is set to "All Files (*.*)" or verify that you
 **Problem**: Content doesn't appear on the projection screen
 
 **Steps to troubleshoot**:
-1. Check the status light beside **Stage View**. Green means a projector is detected; red means PraiseView is using windowed mode.
-2. If the light is red, check the projector cable, power, and operating-system display settings. Set the display to **Extend**.
-3. If the light is green, verify the projector is on the correct input and the projection is visible on the second display.
+1. Select the intended output in the **Projection Controller** and check its status light.
+2. For a Stage Extension, verify the projector is powered, set Windows display mode to **Extend**, edit the output if its display is unavailable, then click **Connect**.
+3. For Browser Video, click **Connect** and open the URL shown in the controller. A disconnected server does not host the viewer page.
 4. Ensure a service item is selected, then click **Project**.
 5. Check logs at `C:\Users\<username>\AppData\Local\PraiseView\praiseviewLog.log`.
+
+==== Browser Viewer Cannot Connect
+
+**Problem**: Another device cannot open the `/webview` address.
+
+1. Connect the Browser Video Projection and copy the complete URL shown in the controller.
+2. Confirm both devices are on the same local network; use the computer's LAN address, not `localhost`, on the other device.
+3. Allow PraiseView through the computer's firewall for private/local networks and confirm the displayed port is not blocked.
+4. Enter the viewer PIN in the page. After repeated invalid attempts, wait one minute before retrying.
+5. If a video source reports unavailable, check the operator's source selection and connection. Lyric/text state remains controlled by the operator.
+
+==== Companion Video Is Choppy
+
+**Problem**: Phone camera video stutters or stops updating in the Browser Video viewer.
+
+1. In Companion, start with **720p at 15 fps**. Try **720p at 24 fps** before selecting 1080p.
+2. Use **1080p** only when the phone can convert frames fast enough and both devices have a strong local Wi-Fi connection. Resolution and frame rate are limited by the phone and network.
+3. Keep Companion in the foreground, confirm camera streaming is active, and verify the phone and PraiseView computer remain on the same network.
+4. If the viewer reports the source unavailable, check the camera connection in Companion. The browser viewer retries its video connection when frames become available again.
+
+==== YouTube Streaming Temporarily Disabled
+
+YouTube streaming is currently disabled while its performance is being reworked. Use the local Browser Video projection in the meantime.
 
 ==== Phone Remote Not Connecting
 
@@ -568,8 +632,6 @@ All your content (songs, prayers, themes) is stored in a local SQLite database:
 - 💬 **Video Tutorials** - Coming soon (placeholders shown below)
 
 === Tutorial Placeholders
-
-image::../images/asidocs/tutorial-placeholder.jpg[Tutorial Coming Soon]
 
 Future video tutorials will cover:
 - Setting up your first service

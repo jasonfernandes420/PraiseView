@@ -7,10 +7,17 @@ PraiseView is an open-source projection software built specifically for Catholic
 ## ✨ Features
 
 ### Core Projection
-- **Multi-monitor support** — Automatic detection of secondary monitor with full-screen projection.
+- **Projection Controller** — Configure named Stage Extension outputs for extended displays and Browser Video outputs for same-network viewers.
 - **Live preview** in the main operator window (aspect ratio matched to projection).
 - **Blackout / Clear** screen controls with smart theme restoration.
 - **Navigation** — Previous / Next item and verse controls with keyboard shortcuts.
+
+### Browser and YouTube Output
+- **PIN-protected `/webview`** — Share a read-only browser projection URL with devices on the same local network.
+- **Optional live video** — Use a detected local camera/capture device or pair the PraiseView Companion phone camera.
+- **Independent output themes and opacity** — Set theme, video opacity, and lyric/text opacity per Browser Video output.
+- **YouTube Live** — Temporarily disabled while streaming performance is being reworked.
+- **Credential handling** — Viewer PINs are stored as salted hashes. The retained YouTube implementation requests a masked stream key for each run when re-enabled.
 
 ### Content Management
 - **Songs** — Rich song model with verses (Chorus, Coda, etc.), editor, and library.
@@ -55,12 +62,16 @@ PraiseView is an open-source projection software built specifically for Catholic
 - **WebSocket Server** for phone remote control integration.
 - **High-quality PPT rendering** with antialiasing and bicubic interpolation.
 - **Text Pagination** with intelligent word-wrapping and font sizing.
-- **Cross-platform** (Maven + JavaFX 23+).
+- **Java 21 + JavaFX 23** desktop application. The bundled YouTube encoder native library currently targets Windows x64.
 
 ## 📋 Current Status
 
 **Completed Features:**
 - ✅ Core projection engine with theme support
+- ✅ Projection Controller with Stage Extension and Browser Video output modes
+- ✅ PIN-protected same-network browser projection with local/Companion camera source options
+- ✅ Per-output theme and opacity controls
+- ⏸ YouTube RTMP/RTMPS streaming is temporarily disabled while performance is being reworked
 - ✅ Song/Prayer/Text management with editors
 - ✅ Service planning with smart reordering
 - ✅ Multi-monitor projection
@@ -75,7 +86,8 @@ PraiseView is an open-source projection software built specifically for Catholic
 
 **Known Limitations:**
 - PPT animations are rendered as static images (no live animation playback)
-- Mobile app is companion-only (no full feature parity with desktop)
+- Companion camera pairing sends video. The optional phone-microphone transport is currently inactive with YouTube streaming disabled.
+- YouTube stream code and native dependencies are retained, but the UI and frame capture are disabled until performance work resumes.
 
 ## 🛣️ Roadmap
 
@@ -94,6 +106,14 @@ PraiseView is an open-source projection software built specifically for Catholic
 ## Screenshots
 
 *(Add screenshots/GIFs of the main window, projection screen, song editor, theme editor, and phone remote here)*
+
+## Documentation
+
+The AsciiDoc documentation is in [`src/main/asciidoc/`](src/main/asciidoc/):
+- [`index.adoc`](src/main/asciidoc/index.adoc) — documentation home and feature overview
+- [`getting-started.adoc`](src/main/asciidoc/getting-started.adoc) — first setup and projection configuration
+- [`user-guide.adoc`](src/main/asciidoc/user-guide.adoc) — operating instructions, browser projection, and YouTube troubleshooting
+- [`features.adoc`](src/main/asciidoc/features.adoc) — detailed output and theme capabilities
 
 ## 🚀 How to Run (Development)
 

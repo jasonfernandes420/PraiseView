@@ -4,8 +4,10 @@ import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
 import java.util.Objects;
+import java.util.UUID;
 
 public class Theme {
+    private String id = UUID.randomUUID().toString();
     private String name;
     private String fontFamily;
     private double fontSize;
@@ -58,7 +60,9 @@ public class Theme {
                  @JsonProperty("showTitleAsFirstSlide") boolean showTitleAsFirstSlide,
                  @JsonProperty("titleFontFamily") String titleFontFamily,
                  @JsonProperty("titleFontSize") double titleFontSize,
-                 @JsonProperty("titleTextColor") String titleTextColor) {
+                 @JsonProperty("titleTextColor") String titleTextColor,
+                 @JsonProperty("id") String id) {
+        this.id = id == null || id.isBlank() ? UUID.randomUUID().toString() : id;
         this.name = name;
         this.fontFamily = fontFamily;
         this.fontSize = fontSize;
@@ -76,6 +80,12 @@ public class Theme {
     }
 
     // Getters
+    public String getId() { return id; }
+
+    public void setId(String id) {
+        this.id = id == null || id.isBlank() ? UUID.randomUUID().toString() : id;
+    }
+
     public String getName() {
         return name;
     }
@@ -211,6 +221,7 @@ public class Theme {
                showTitleAsFirstSlide == theme.showTitleAsFirstSlide &&
                Double.compare(titleFontSize, theme.titleFontSize) == 0 &&
                Objects.equals(name, theme.name) &&
+               Objects.equals(id, theme.id) &&
                Objects.equals(fontFamily, theme.fontFamily) &&
                Objects.equals(textColor, theme.textColor) &&
                Objects.equals(backgroundColor, theme.backgroundColor) &&
@@ -223,6 +234,6 @@ public class Theme {
 
     @Override
     public int hashCode() {
-        return Objects.hash(name, fontFamily, fontSize, textColor, backgroundColor, backgroundImagePath, backgroundVideoPath, textAlignment, lineSpacing, showTitle, showTitleAsFirstSlide, titleFontFamily, titleFontSize, titleTextColor);
+        return Objects.hash(id, name, fontFamily, fontSize, textColor, backgroundColor, backgroundImagePath, backgroundVideoPath, textAlignment, lineSpacing, showTitle, showTitleAsFirstSlide, titleFontFamily, titleFontSize, titleTextColor);
     }
 }

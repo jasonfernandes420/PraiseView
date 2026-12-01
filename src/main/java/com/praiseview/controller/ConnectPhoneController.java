@@ -9,12 +9,14 @@ import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel;
 import com.praiseview.PraiseViewApp;
 import com.praiseview.service.PhoneRemoteServer;
 import javafx.application.Platform;
+import javafx.animation.PauseTransition;
 import javafx.embed.swing.SwingFXUtils;
 import javafx.fxml.FXML;
 import javafx.scene.control.Hyperlink;
 import javafx.scene.control.Label;
 import javafx.scene.image.ImageView;
 import javafx.scene.image.WritableImage;
+import javafx.util.Duration;
 
 import java.awt.image.BufferedImage;
 import java.net.InetAddress;
@@ -30,7 +32,11 @@ public class ConnectPhoneController {
     @FXML
     private Label connectionDetailsLabel;
     @FXML
+    private Label pairingInstructionsLabel;
+    @FXML
     private Label connectionStatusLabel;
+    @FXML
+    private javafx.scene.layout.VBox downloadInstructionsPane;
     @FXML
     private Hyperlink playStoreLink;
 
@@ -38,7 +44,9 @@ public class ConnectPhoneController {
     private static final String PLAY_STORE_URL = "https://play.google.com/store/apps/details?id=com.praiseview.companion";
     private String ipAddress;
     private int port; // This will be the WebSocket port
+    private String projectionId = "";
     private Consumer<Integer> connectionListener;
+    private Consumer<String> videoSourceConnectionListener;
 
     @FXML
     public void initialize() {
@@ -65,10 +73,24 @@ public class ConnectPhoneController {
     }
 
     public void setConnectionDetails(String ipAddress, int port) {
+        setConnectionDetails(ipAddress, port, "");
+    }
+
+    public void setConnectionDetails(String ipAddress, int port, String projectionId) {
         this.ipAddress = ipAddress;
         this.port = port;
+        this.projectionId = projectionId == null ? "" : projectionId;
         String connectionString = String.format("ws://%s:%d/%s", ipAddress, port, APP_NAME.toLowerCase());
+        if (!this.projectionId.isBlank()) connectionString += "?mode=video&projectionId="
+                + java.net.URLEncoder.encode(this.projectionId, java.nio.charset.StandardCharsets.UTF_8);
         connectionDetailsLabel.setText(String.format("Details: IP: %s, Port: %d, App: %s", ipAddress, port, APP_NAME));
+        if (pairingInstructionsLabel != null && !this.projectionId.isBlank()) {
+            pairingInstructionsLabel.setText("Scan this Camera Source QR, enter this projection's viewer PIN, then allow camera access and choose the phone camera.");
+        }
+        if (!this.projectionId.isBlank() && downloadInstructionsPane != null) {
+            downloadInstructionsPane.setVisible(false);
+            downloadInstructionsPane.setManaged(false);
+        }
         generateQrCode(connectionString);
         watchConnectionStatus();
     }
@@ -78,7 +100,11 @@ public class ConnectPhoneController {
         if (server != null && connectionListener != null) {
             server.removeConnectionListener(connectionListener);
         }
+        if (server != null && videoSourceConnectionListener != null) {
+            server.removeVideoSourceConnectionListener(videoSourceConnectionListener);
+        }
         connectionListener = null;
+        videoSourceConnectionListener = null;
     }
 
     private void watchConnectionStatus() {
@@ -89,8 +115,18 @@ public class ConnectPhoneController {
             return;
         }
 
-        connectionListener = count -> Platform.runLater(() -> updateConnectionStatus(count));
-        server.addConnectionListener(connectionListener);
+        if (!projectionId.isBlank()) {
+            videoSourceConnectionListener = connectedProjectionId -> {
+                if (projectionId.equals(connectedProjectionId)) {
+                    Platform.runLater(this::closeDialog);
+                }
+            };
+            server.addVideoSourceConnectionListener(videoSourceConnectionListener);
+            if (server.isVideoSourceConnected(projectionId)) Platform.runLater(this::closeDialog);
+        } else {
+            connectionListener = count -> Platform.runLater(() -> updateConnectionStatus(count));
+            server.addConnectionListener(connectionListener);
+        }
     }
 
     private void updateConnectionStatus(int activeConnections) {
@@ -102,15 +138,9 @@ public class ConnectPhoneController {
             connectionStatusLabel.setText("Connected: " + activeConnections + " phone" + (activeConnections == 1 ? "" : "s"));
             connectionStatusLabel.setStyle("-fx-text-fill: #0f8a3b; -fx-font-weight: bold;");
             
-            // Auto-close dialog after 2 seconds when phone connects
-            Platform.runLater(() -> {
-                try {
-                    Thread.sleep(2000);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                }
-                Platform.runLater(this::closeDialog);
-            });
+            PauseTransition closeDelay = new PauseTransition(Duration.seconds(2));
+            closeDelay.setOnFinished(event -> closeDialog());
+            closeDelay.play();
         } else {
             connectionStatusLabel.setText("Waiting for phone connection...");
             connectionStatusLabel.setStyle("-fx-text-fill: #8a5a00; -fx-font-weight: bold;");

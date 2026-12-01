@@ -8,6 +8,7 @@
 <?import javafx.scene.image.Image?>
 <?import javafx.scene.text.Text?>
 <?import javafx.scene.media.MediaView?> <!-- Added for MediaView -->
+<?import javafx.scene.shape.SVGPath?>
 
 <BorderPane xmlns="http://javafx.com/javafx"
             xmlns:fx="http://javafx.com/fxml"
@@ -43,9 +44,12 @@
         </MenuBar>
     </top>
 
-    <!-- Left: Mass Planner / Service Order -->
-    <left>
-        <VBox prefWidth="280" minWidth="220" spacing="8" VBox.vgrow="ALWAYS">
+        <!-- Main workspace: the library spans the planner and stage areas; the theme/controller column uses full height. -->
+    <center>
+        <HBox spacing="0" alignment="TOP_LEFT" fillHeight="true">
+            <VBox spacing="0" HBox.hgrow="ALWAYS" maxHeight="Infinity">
+                <HBox spacing="0" VBox.vgrow="ALWAYS" alignment="TOP_LEFT">
+<VBox prefWidth="280" minWidth="220" spacing="8" HBox.hgrow="NEVER">
             <padding><Insets top="10" right="10" bottom="10" left="10"/></padding>
             <Label text="Mass Planner - Service Order" styleClass="header"/>
             <ListView fx:id="servicePlannerList" VBox.vgrow="ALWAYS"/>
@@ -55,17 +59,13 @@
                 <Button fx:id="moveDownButton" text="▼ Down" style="-fx-font-size: 11px; -fx-padding: 6px 12px;" />
             </HBox>
         </VBox>
-    </left>
-
-    <!-- Center: Stage View + Controls -->
-    <center>
-        <HBox spacing="10" alignment="TOP_CENTER">
+<HBox spacing="10" alignment="TOP_CENTER" HBox.hgrow="ALWAYS">
             <padding><Insets top="12" right="12" bottom="12" left="12"/></padding>
 
             <!-- Stage View and Controls -->
             <VBox spacing="8" HBox.hgrow="ALWAYS">
                 <HBox alignment="CENTER_LEFT" spacing="8">
-                    <Label text="Stage View (Current Projection)" styleClass="header"/>
+                    <Label fx:id="stageViewHeading" text="Stage View (Current Projection)" styleClass="header"/>
                     <Region fx:id="projectionScreenStatusLight"
                             minWidth="11" minHeight="11" prefWidth="11" prefHeight="11" maxWidth="11" maxHeight="11"
                             style="-fx-background-radius: 50%;"/>
@@ -195,25 +195,8 @@
                 <ListView fx:id="currentSubItemList" VBox.vgrow="ALWAYS"/>
             </VBox>
         </HBox>
-    </center>
-
-    <!-- Right: Theme Editor (repurposed from old controls) -->
-    <right>
-        <TabPane prefWidth="240" minWidth="200" tabClosingPolicy="UNAVAILABLE">
-            <Tab text="Themes">
-                <VBox spacing="10">
-                    <padding><Insets top="12" right="12" bottom="12" left="12"/></padding>
-                    <Label text="Available Themes" styleClass="header"/>
-                    <ListView fx:id="themeListView" VBox.vgrow="ALWAYS" onMouseClicked="#handleThemeSelection"/>
-                </VBox>
-            </Tab>
-            <!-- Add other tabs if needed in the future -->
-        </TabPane>
-    </right>
-
-    <!-- Bottom: Library -->
-    <bottom>
-        <TabPane prefHeight="220">
+                </HBox>
+<TabPane prefHeight="220" minHeight="90">
             <Tab text="Songs">
                 <HBox spacing="8">
                     <padding><Insets top="8" right="8" bottom="8" left="8"/></padding>
@@ -225,7 +208,13 @@
                     </VBox>
                     <!-- Right pane: Songs list and controls -->
                     <VBox spacing="8" HBox.hgrow="ALWAYS">
-                        <TextField fx:id="searchField" promptText="Search songs..."/>
+                        <HBox spacing="6">
+                            <TextField fx:id="searchField" promptText="Search songs..." HBox.hgrow="ALWAYS"/>
+                            <ToggleButton fx:id="meaningSearchToggle" text="Meaning">
+                                <tooltip><Tooltip text="Search within the selected category using local song lyrics and related concepts"/></tooltip>
+                            </ToggleButton>
+                        </HBox>
+                        <Label fx:id="songSearchStatusLabel" text="Select a category, then choose Meaning to search by topic." style="-fx-font-size: 11px; -fx-text-fill: #666;" wrapText="true"/>
                         <ListView fx:id="songLibraryList" VBox.vgrow="ALWAYS"/>
                         <HBox spacing="8">
                             <Button fx:id="addSongButton" text="➕ Add New Song" HBox.hgrow="ALWAYS"/>
@@ -294,6 +283,57 @@
                 </VBox>
             </Tab>
         </TabPane>
-    </bottom>
-
+            </VBox>
+<VBox prefWidth="300" minWidth="240" spacing="8" HBox.hgrow="NEVER" maxHeight="Infinity" style="-fx-padding: 8;">
+            <VBox spacing="8" VBox.vgrow="ALWAYS">
+                <Label text="Themes" maxWidth="Infinity" style="-fx-font-size: 14px; -fx-font-weight: bold;"/>
+                <HBox spacing="5" alignment="CENTER_LEFT">
+                    <Button fx:id="addThemeButton" onAction="#addThemeFromPane" accessibleText="Add theme" minWidth="24" minHeight="24" prefWidth="24" prefHeight="24" style="-fx-padding: 6; -fx-font-size: 20px;">
+                        <graphic><SVGPath content="M10 2 L10 18 M2 10 L18 10" style="-fx-fill: transparent; -fx-stroke: -fx-text-base-color; -fx-stroke-width: 2;"/></graphic><tooltip><Tooltip text="Add theme"/></tooltip>
+                    </Button>
+                    <Button fx:id="editThemeButton" onAction="#editThemeFromPane" accessibleText="Edit selected theme" disable="true" minWidth="24" minHeight="24" prefWidth="24" prefHeight="24" style="-fx-padding: 4;">
+                        <graphic><SVGPath content="M3 13.5 L13.5 3 L17 6.5 L6.5 17 L2 18 Z M11.5 5 L15 8.5" style="-fx-fill: transparent; -fx-stroke: -fx-text-base-color; -fx-stroke-width: 1.8;"/></graphic><tooltip><Tooltip text="Edit selected theme"/></tooltip>
+                    </Button>
+                    <Button fx:id="deleteThemeButton" onAction="#deleteThemeFromPane" accessibleText="Delete selected theme" disable="true" minWidth="24" minHeight="24" prefWidth="24" prefHeight="24" style="-fx-padding: 4;">
+                        <graphic><SVGPath content="M4 6 L16 6 M7 6 L7 3 L13 3 L13 6 M6 7 L7 17 L13 17 L14 7 M9 9 L9 15 M11 9 L11 15" style="-fx-fill: transparent; -fx-stroke: -fx-text-base-color; -fx-stroke-width: 1.8;"/></graphic><tooltip><Tooltip text="Delete selected theme"/></tooltip>
+                    </Button>
+                    <Region HBox.hgrow="ALWAYS"/>
+                    <Button accessibleText="Theme list view" minWidth="24" minHeight="24" prefWidth="24" prefHeight="24" style="-fx-padding: 4;">
+                        <graphic><SVGPath content="M2 3 L18 3 M2 9 L18 9 M2 15 L18 15 M2 3 L2 3 M2 9 L2 9 M2 15 L2 15" style="-fx-fill: transparent; -fx-stroke: -fx-text-base-color; -fx-stroke-width: 2;"/></graphic><tooltip><Tooltip text="Theme list view"/></tooltip>
+                    </Button>
+                    <Button accessibleText="Theme grid view" minWidth="24" minHeight="24" prefWidth="24" prefHeight="24" style="-fx-padding: 4;">
+                        <graphic><SVGPath content="M2 2 L8 2 L8 8 L2 8 Z M12 2 L18 2 L18 8 L12 8 Z M2 12 L8 12 L8 18 L2 18 Z M12 12 L18 12 L18 18 L12 18 Z" style="-fx-fill: transparent; -fx-stroke: -fx-text-base-color; -fx-stroke-width: 1.7;"/></graphic><tooltip><Tooltip text="Theme grid view"/></tooltip>
+                    </Button>
+                </HBox>
+                <ListView fx:id="themeListView" VBox.vgrow="ALWAYS" onMouseClicked="#handleThemeSelection"/>
+            </VBox>
+            <VBox spacing="8" VBox.vgrow="ALWAYS">
+                <Label text="Projector Controller" maxWidth="Infinity" style="-fx-font-size: 14px; -fx-font-weight: bold;"/>
+                <HBox spacing="5" alignment="CENTER_LEFT">
+                    <Button onAction="#addProjectionOutput" accessibleText="Add projection" minWidth="24" minHeight="24" prefWidth="24" prefHeight="24" style="-fx-padding: 4;"><graphic><SVGPath content="M10 2 L10 18 M2 10 L18 10" style="-fx-fill: transparent; -fx-stroke: -fx-text-base-color; -fx-stroke-width: 2;"/></graphic><tooltip><Tooltip text="Add projection"/></tooltip></Button>
+                    <Button onAction="#editProjectionOutput" accessibleText="Edit selected projection" minWidth="24" minHeight="24" prefWidth="24" prefHeight="24" style="-fx-padding: 4;"><graphic><SVGPath content="M3 13.5 L13.5 3 L17 6.5 L6.5 17 L2 18 Z M11.5 5 L15 8.5" style="-fx-fill: transparent; -fx-stroke: -fx-text-base-color; -fx-stroke-width: 1.8;"/></graphic><tooltip><Tooltip text="Edit selected projection"/></tooltip></Button>
+                    <Button onAction="#deleteProjectionOutput" accessibleText="Delete selected projection" minWidth="24" minHeight="24" prefWidth="24" prefHeight="24" style="-fx-padding: 4;"><graphic><SVGPath content="M4 6 L16 6 M7 6 L7 3 L13 3 L13 6 M6 7 L7 17 L13 17 L14 7 M9 9 L9 15 M11 9 L11 15" style="-fx-fill: transparent; -fx-stroke: -fx-text-base-color; -fx-stroke-width: 1.8;"/></graphic><tooltip><Tooltip text="Delete selected projection"/></tooltip></Button>
+                    <Button onAction="#connectProjectionOutput" accessibleText="Connect selected projection" minWidth="24" minHeight="24" prefWidth="24" prefHeight="24" style="-fx-padding: 4;"><graphic><SVGPath content="M7 7 L7 3 L13 3 L13 7 M5 7 L15 7 L15 17 L5 17 Z M10 10 L10 14" style="-fx-fill: transparent; -fx-stroke: -fx-text-base-color; -fx-stroke-width: 1.8;"/></graphic><tooltip><Tooltip text="Connect projection"/></tooltip></Button>
+                    <Button onAction="#disconnectProjectionOutput" accessibleText="Disconnect selected projection" minWidth="24" minHeight="24" prefWidth="24" prefHeight="24" style="-fx-padding: 4;"><graphic><SVGPath content="M4 3 L16 17 M16 3 L4 17" style="-fx-fill: transparent; -fx-stroke: -fx-text-base-color; -fx-stroke-width: 2;"/></graphic><tooltip><Tooltip text="Disconnect projection"/></tooltip></Button>
+                    <Button onAction="#blankProjectionOutput" accessibleText="Blank selected projection" minWidth="24" minHeight="24" prefWidth="24" prefHeight="24" style="-fx-padding: 4;"><graphic><SVGPath content="M3 3 L17 3 L17 17 L3 17 Z M3 3 L17 17" style="-fx-fill: transparent; -fx-stroke: -fx-text-base-color; -fx-stroke-width: 1.8;"/></graphic><tooltip><Tooltip text="Blank projection"/></tooltip></Button>
+                    <Button onAction="#unblankProjectionOutput" accessibleText="Unblank selected projection" minWidth="24" minHeight="24" prefWidth="24" prefHeight="24" style="-fx-padding: 4;"><graphic><SVGPath content="M3 3 L17 3 L17 17 L3 17 Z M10 6 L10 14 M6 10 L14 10" style="-fx-fill: transparent; -fx-stroke: -fx-text-base-color; -fx-stroke-width: 1.8;"/></graphic><tooltip><Tooltip text="Unblank projection"/></tooltip></Button>
+                    <Button onAction="#openBrowserProjection" accessibleText="Open browser projection" minWidth="24" minHeight="24" prefWidth="24" prefHeight="24" style="-fx-padding: 4;"><graphic><SVGPath content="M2 4 L18 4 L18 15 L2 15 Z M7 18 L13 18 M10 15 L10 18" style="-fx-fill: transparent; -fx-stroke: -fx-text-base-color; -fx-stroke-width: 1.8;"/></graphic><tooltip><Tooltip text="Open browser projection"/></tooltip></Button>
+                    <Button onAction="#copyBrowserProjectionUrl" accessibleText="Copy browser projection URL" minWidth="24" minHeight="24" prefWidth="24" prefHeight="24" style="-fx-padding: 4;"><graphic><SVGPath content="M6 6 L16 6 L16 18 L6 18 Z M3 15 L3 3 L13 3" style="-fx-fill: transparent; -fx-stroke: -fx-text-base-color; -fx-stroke-width: 1.8;"/></graphic><tooltip><Tooltip text="Copy browser projection URL"/></tooltip></Button>
+                </HBox>
+                <ListView fx:id="projectionOutputList" VBox.vgrow="ALWAYS"/>
+                <Label fx:id="projectionManagerStatusLabel" text="Output management controls" wrapText="true" style="-fx-font-size: 11px;"/>
+                <VBox fx:id="browserViewerDetailsPane" spacing="3" visible="false" managed="false">
+                    <Label text="Browser link (same network)" style="-fx-font-weight: bold;"/>
+                    <TextArea fx:id="browserViewerUrlArea" editable="false" wrapText="true" prefRowCount="3" minHeight="64" maxHeight="90" promptText="Connect this Browser Video Projection to show its IP address and port here."/>
+                    <Label text="Video opacity"/>
+                    <Slider fx:id="browserVideoOpacitySlider" min="0" max="1" value="0.5" accessibleText="Browser video opacity" majorTickUnit="0.25" showTickMarks="true" showTickLabels="true"/>
+                    <Label text="Lyrics / text opacity"/>
+                    <Slider fx:id="browserTextOpacitySlider" min="0" max="1" value="1" accessibleText="Browser lyrics and text opacity" majorTickUnit="0.25" showTickMarks="true" showTickLabels="true"/>
+                    <Button fx:id="pairPhoneVideoButton" text="Pair phone camera" onAction="#pairPhoneVideoSource" visible="false" managed="false"/>
+                    <!-- Temporarily disabled while YouTube streaming performance is being reworked. -->
+                </VBox>
+            </VBox>
+        </VBox>
+        </HBox>
+    </center>
 </BorderPane>
