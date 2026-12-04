@@ -447,11 +447,27 @@ public class PhoneRemoteServer extends WebSocketServer {
     }
 
     public static String findLocalIpAddress() {
+        // Prefer the local address selected by Windows' active default route. Enumerating
+        // adapters first can accidentally advertise a VPN, virtual machine, or Docker IP.
+        try (DatagramSocket routeProbe = new DatagramSocket()) {
+            InetAddress probeAddress = InetAddress.getByAddress(new byte[]{8, 8, 8, 8});
+            routeProbe.connect(probeAddress, 53);
+            InetAddress routedAddress = routeProbe.getLocalAddress();
+            NetworkInterface routedInterface = NetworkInterface.getByInetAddress(routedAddress);
+            if (routedAddress != null && routedAddress.isSiteLocalAddress()
+                    && isUsableLanInterface(routedInterface)) {
+                return routedAddress.getHostAddress();
+            }
+        } catch (Exception e) {
+            AppLogger.log("Could not determine the default-route LAN address: " + e.getMessage());
+        }
+
         try {
             Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
-            while (interfaces.hasMoreElements()) {
-                NetworkInterface networkInterface = interfaces.nextElement();
-                if (!networkInterface.isUp() || networkInterface.isLoopback() || networkInterface.isVirtual()) {
+            java.util.List<NetworkInterface> candidates = java.util.Collections.list(interfaces);
+            candidates.sort(java.util.Comparator.comparingInt(PhoneRemoteServer::networkInterfacePriority));
+            for (NetworkInterface networkInterface : candidates) {
+                if (!isUsableLanInterface(networkInterface)) {
                     continue;
                 }
 
@@ -473,6 +489,32 @@ public class PhoneRemoteServer extends WebSocketServer {
             AppLogger.log("Could not determine local IP address: " + e.getMessage());
             return "localhost";
         }
+    }
+
+    private static boolean isUsableLanInterface(NetworkInterface networkInterface) {
+        if (networkInterface == null) return false;
+        try {
+            return networkInterface.isUp() && !networkInterface.isLoopback()
+                    && !networkInterface.isVirtual() && !isVpnOrVirtualAdapter(networkInterface);
+        } catch (SocketException e) {
+            return false;
+        }
+    }
+
+    private static int networkInterfacePriority(NetworkInterface networkInterface) {
+        String name = (networkInterface.getName() + " " + networkInterface.getDisplayName()).toLowerCase(java.util.Locale.ROOT);
+        if (isVpnOrVirtualAdapter(networkInterface)) return 2;
+        if (name.contains("wi-fi") || name.contains("wifi") || name.contains("wireless")
+                || name.contains("wlan") || name.contains("ethernet")) return 0;
+        return 1;
+    }
+
+    private static boolean isVpnOrVirtualAdapter(NetworkInterface networkInterface) {
+        String name = (networkInterface.getName() + " " + networkInterface.getDisplayName()).toLowerCase(java.util.Locale.ROOT);
+        return name.contains("vpn") || name.contains("wireguard") || name.contains("tap-")
+                || name.contains("tun") || name.contains("virtual") || name.contains("vmware")
+                || name.contains("virtualbox") || name.contains("docker") || name.contains("wsl")
+                || name.contains("hyper-v") || name.contains("tailscale") || name.contains("zerotier");
     }
     public static synchronized PhoneRemoteServer getInstance() {
         return instance;

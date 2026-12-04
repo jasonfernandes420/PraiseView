@@ -79,4 +79,8 @@ public class AppLogger {
             e.printStackTrace();
         }
     }
+
+    public static Path getLogFilePath() {
+        return LOG_FILE_PATH;
+    }
 }

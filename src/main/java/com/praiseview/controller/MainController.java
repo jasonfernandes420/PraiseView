@@ -28,6 +28,8 @@ import javafx.fxml.FXML;
 import javafx.fxml.FXMLLoader;
 import javafx.geometry.Insets;
 import javafx.scene.Node;
+import javafx.scene.Parent;
+import javafx.scene.Scene;
 import javafx.scene.canvas.Canvas;
 import javafx.scene.canvas.GraphicsContext;
 import javafx.scene.control.*;
@@ -40,6 +42,7 @@ import javafx.scene.input.*;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.GridPane;
 import javafx.scene.layout.Region;
+import javafx.scene.layout.Priority;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
 import javafx.scene.layout.BorderPane;
@@ -120,6 +123,7 @@ public class MainController {
     @FXML private Button deleteThemeButton;
     @FXML private ListView<ProjectionOutputConfig> projectionOutputList;
     @FXML private Label projectionManagerStatusLabel;
+    @FXML private MenuItem libraryManagementMenuItem;
     @FXML private VBox browserViewerDetailsPane;
     @FXML private TextArea browserViewerUrlArea;
     @FXML private Slider browserVideoOpacitySlider;
@@ -148,6 +152,10 @@ public class MainController {
     @FXML private ToggleButton meaningSearchToggle;
     @FXML private Label songSearchStatusLabel;
     @FXML private Button addSongButton;
+    @FXML private Button deleteSelectedSongButton;
+    @FXML private Button deleteSongCategoryButton;
+    @FXML private Button deleteSongLanguageButton;
+    @FXML private ComboBox<String> songLanguageFilter;
      
     // Song categories
     @FXML private TreeView<String> songCategoryList;
@@ -157,24 +165,32 @@ public class MainController {
     @FXML private ListView<Prayer> prayerList;
     @FXML private Button addPrayerButton;
     @FXML private Button editPrayerButton;
+    @FXML private Button deletePrayerButton;
+    @FXML private Button deletePrayerCategoryButton;
+    @FXML private ComboBox<String> prayerCategoryFilter;
 
     // Text tab
     @FXML private ListView<TextSlide> textLibraryList;
     @FXML private Button addTextButton;
     @FXML private Button editTextButton;
+    @FXML private Button deleteTextButton;
 
     // Media tabs
     @FXML private Button openImageButton;
     @FXML private Button clearImageButton;
     @FXML private ListView<MediaItem> imageList;
+    @FXML private Button deleteImageButton;
     @FXML private Button openVideoButton;
     @FXML private Button clearVideoButton;
     @FXML private ListView<MediaItem> videoList;
+    @FXML private Button deleteVideoButton;
     @FXML private Button openAudioButton; // New FXML element for audio
     @FXML private Button clearAudioButton; // New FXML element for audio
     @FXML private ListView<MediaItem> audioList; // New FXML element for audio
+    @FXML private Button deleteAudioButton;
     @FXML private Button openPptButton;
     @FXML private Button clearPptButton;
+    @FXML private Button deletePptButton;
     @FXML private ListView<PptItem> pptList; // Changed to PptItem
 
     private MediaPlayer liveItemMediaPlayer; // For video playback in the live preview (content item)
@@ -207,6 +223,7 @@ public class MainController {
     private final Map<String, String> meaningMatchExplanations = new HashMap<>();
     private ObservableList<ServiceItem> serviceQueue = FXCollections.observableArrayList();
     private ObservableList<Prayer> allPrayers = FXCollections.observableArrayList();
+    private FilteredList<Prayer> filteredPrayers;
     private ObservableList<TextSlide> allTexts = FXCollections.observableArrayList(); // New ObservableList for Texts
     private ObservableList<MediaItem> imageLibrary = FXCollections.observableArrayList();
     private ObservableList<MediaItem> videoLibrary = FXCollections.observableArrayList();
@@ -233,6 +250,9 @@ public class MainController {
     private long browserStageFrameTimestamp;
     private String youtubeStatusProjectionId = "";
     private String youtubeStatusMessage = "";
+    private Stage localProjectionPreviewStage;
+    private ProjectionController localProjectionPreviewController;
+    private String localProjectionPreviewThemeId = "";
     
     // For theme pane minimize/restore state
     private double themesPanelWidth = 240; // Default width when visible
@@ -320,7 +340,7 @@ public class MainController {
         updateService = new UpdateService(PraiseViewApp.getStaticHostServices());
 
         // Show logo on projected screen on startup
-        ProjectionController proj = PraiseViewApp.getProjectionController();
+        ProjectionController proj = projectionControllerForStageControls();
         if (proj != null) {
             proj.clearScreen(true);
         }
@@ -374,14 +394,19 @@ public class MainController {
 
                     String selectedCategory = newItem.getValue();
                     selectedSongCategory = selectedCategory;
+                    if (deleteSongCategoryButton != null) {
+                        deleteSongCategoryButton.setDisable("[All Songs]".equals(selectedCategory));
+                    }
                     refreshSongSearch();
                 });
          
         clearCategoryFilterButton.setOnAction(e -> {
             selectedSongCategory = null;
             songCategoryList.getSelectionModel().clearSelection();
+            if (deleteSongCategoryButton != null) deleteSongCategoryButton.setDisable(true);
             refreshSongSearch();
         });
+        if (deleteSongCategoryButton != null) deleteSongCategoryButton.setDisable(true);
         refreshSongSearch();
 
         // Setup Service Planner
@@ -486,6 +511,12 @@ public class MainController {
 
         // Button Actions
         addSongButton.setOnAction(e -> openSongEditor(null));
+        if (libraryManagementMenuItem != null) libraryManagementMenuItem.setOnAction(e -> openLibraryManagement());
+        if (songLanguageFilter != null) songLanguageFilter.setOnAction(e -> {
+            if (deleteSongLanguageButton != null) deleteSongLanguageButton.setDisable(songLanguageFilter.getValue() == null
+                    || "[All Languages]".equals(songLanguageFilter.getValue()));
+            refreshSongSearch();
+        });
         projectButton.setOnAction(e -> startProjection());
         blackoutButton.setOnAction(e -> blackout());
         clearButton.setOnAction(e -> clearScreen());
@@ -522,7 +553,10 @@ public class MainController {
         livePreviewPane.setFocusTraversable(true);
 
         // Prayers
-        prayerList.setItems(allPrayers);
+        filteredPrayers = new FilteredList<>(allPrayers, prayer -> true);
+        prayerList.setItems(filteredPrayers);
+        refreshPrayerCategoryFilter();
+        if (prayerCategoryFilter != null) prayerCategoryFilter.setOnAction(e -> applyPrayerCategoryFilter());
         addPrayerButton.setOnAction(e -> openPrayerEditor(null));
         if (editPrayerButton != null) {
             editPrayerButton.setOnAction(e -> editSelectedPrayer());
@@ -536,19 +570,15 @@ public class MainController {
         // Media Tab Setup
         if (imageList != null) imageList.setItems(imageLibrary);
         if (openImageButton != null) openImageButton.setOnAction(e -> openMediaFiles(MediaItem.MediaType.IMAGE));
-        if (clearImageButton != null) clearImageButton.setOnAction(e -> imageLibrary.clear());
 
         if (videoList != null) videoList.setItems(videoLibrary);
         if (openVideoButton != null) openVideoButton.setOnAction(e -> openMediaFiles(MediaItem.MediaType.VIDEO));
-        if (clearVideoButton != null) clearVideoButton.setOnAction(e -> videoLibrary.clear());
 
         if (audioList != null) audioList.setItems(audioLibrary); // Setup audioList
         if (openAudioButton != null) openAudioButton.setOnAction(e -> openMediaFiles(MediaItem.MediaType.AUDIO)); // Setup openAudioButton
-        if (clearAudioButton != null) clearAudioButton.setOnAction(e -> audioLibrary.clear()); // Setup clearAudioButton
 
         if (pptList != null) pptList.setItems(pptLibrary);
         if (openPptButton != null) openPptButton.setOnAction(e -> openMediaFiles(MediaItem.MediaType.PPT));
-        if (clearPptButton != null) clearPptButton.setOnAction(e -> pptLibrary.clear());
 
         // Theme Editor Pane Setup
         if (themeListView != null) {
@@ -860,7 +890,8 @@ public class MainController {
                 meaningSearchResults.clear();
                 songSearchStatusLabel.setText("Enter a topic, theme, or idea to search this category.");
             } else {
-                List<Song> categorySongs = allSongs.stream().filter(this::matchesSelectedSongCategory).toList();
+                List<Song> categorySongs = allSongs.stream().filter(this::matchesSelectedSongCategory)
+                        .filter(this::matchesSelectedSongLanguage).toList();
                 List<SongMeaningSearchService.Match> matches = songMeaningSearchService.search(categorySongs, query);
                 meaningSearchResults.setAll(matches.stream().map(SongMeaningSearchService.Match::song).toList());
                 matches.forEach(match -> meaningMatchScores.put(match.song().getId(), match.score()));
@@ -875,7 +906,7 @@ public class MainController {
 
         songLibraryList.setItems(filteredSongs);
         String lower = query.toLowerCase(Locale.ROOT);
-        filteredSongs.setPredicate(song -> matchesSelectedSongCategory(song)
+        filteredSongs.setPredicate(song -> matchesSelectedSongCategory(song) && matchesSelectedSongLanguage(song)
                 && (lower.isEmpty() || Objects.toString(song.getTitle(), "").toLowerCase(Locale.ROOT).contains(lower)
                 || Objects.toString(song.getCategory(), "").toLowerCase(Locale.ROOT).contains(lower)));
         songSearchStatusLabel.setText(selectedSongCategory == null
@@ -890,6 +921,162 @@ public class MainController {
         if (song.getCategory() == null) return false;
         return Arrays.stream(song.getCategory().split(","))
                 .map(String::trim).anyMatch(selectedSongCategory::equals);
+    }
+
+    private boolean matchesSelectedSongLanguage(Song song) {
+        String language = songLanguageFilter == null ? null : songLanguageFilter.getValue();
+        return language == null || "[All Languages]".equals(language)
+                || language.equalsIgnoreCase(Objects.toString(song.getLanguage(), "").trim());
+    }
+
+    private void deleteSelectedSong() {
+        Song selected = songLibraryList.getSelectionModel().getSelectedItem();
+        if (selected == null) return;
+        if (!confirmLibraryDeletion("Delete Song", "Delete '" + selected.getTitle() + "'?",
+                "This permanently deletes the song and its verses from the library.")) return;
+        dbService.deleteSong(selected.getId());
+        allSongs.removeIf(song -> Objects.equals(song.getId(), selected.getId()));
+        meaningSearchResults.removeIf(song -> Objects.equals(song.getId(), selected.getId()));
+        if (selectedSongCategory != null && !"[All Songs]".equals(selectedSongCategory)
+                && allSongs.stream().noneMatch(this::matchesSelectedSongCategory)) {
+            selectedSongCategory = null;
+            if (songCategoryList != null) songCategoryList.getSelectionModel().clearSelection();
+            if (deleteSongCategoryButton != null) deleteSongCategoryButton.setDisable(true);
+        }
+        refreshSongSearch();
+    }
+
+    private void deleteSongsInSelectedCategory() {
+        if (selectedSongCategory == null || "[All Songs]".equals(selectedSongCategory)) {
+            showProjectionMessage(Alert.AlertType.INFORMATION, "Select a song category first. The All Songs group cannot be deleted as a category.");
+            return;
+        }
+        List<Song> matches = allSongs.stream().filter(this::matchesSelectedSongCategory).toList();
+        if (matches.isEmpty()) return;
+        String detail = "This permanently deletes " + matches.size() + " song(s) from the library."
+                + ("Others".equals(selectedSongCategory) ? "" : " Songs that also have other categories will be deleted completely.");
+        if (!confirmLibraryDeletion("Delete Songs in Category", "Delete every song in '" + selectedSongCategory + "'?", detail)) return;
+        matches.forEach(song -> dbService.deleteSong(song.getId()));
+        Set<String> deletedIds = matches.stream().map(Song::getId).collect(java.util.stream.Collectors.toSet());
+        allSongs.removeIf(song -> deletedIds.contains(song.getId()));
+        meaningSearchResults.removeIf(song -> deletedIds.contains(song.getId()));
+        selectedSongCategory = null;
+        if (songCategoryList != null) songCategoryList.getSelectionModel().clearSelection();
+        if (deleteSongCategoryButton != null) deleteSongCategoryButton.setDisable(true);
+        refreshSongSearch();
+    }
+
+    private void deleteSongsInSelectedLanguage() {
+        String language = songLanguageFilter == null ? null : songLanguageFilter.getValue();
+        if (language == null || "[All Languages]".equals(language)) return;
+        List<Song> matches = allSongs.stream()
+                .filter(song -> language.equalsIgnoreCase(Objects.toString(song.getLanguage(), "").trim()))
+                .toList();
+        if (matches.isEmpty()) return;
+        if (!confirmLibraryDeletion("Delete Songs by Language", "Delete every song in '" + language + "'?",
+                "This permanently deletes " + matches.size() + " song(s) with this language from the library.")) return;
+        matches.forEach(song -> dbService.deleteSong(song.getId()));
+        Set<String> deletedIds = matches.stream().map(Song::getId).collect(java.util.stream.Collectors.toSet());
+        allSongs.removeIf(song -> deletedIds.contains(song.getId()));
+        meaningSearchResults.removeIf(song -> deletedIds.contains(song.getId()));
+        refreshSongLanguageFilter();
+        refreshSongSearch();
+    }
+
+    private void deleteSelectedPrayer() {
+        Prayer selected = prayerList.getSelectionModel().getSelectedItem();
+        if (selected == null) return;
+        if (!confirmLibraryDeletion("Delete Prayer", "Delete '" + selected.getTitle() + "'?",
+                "This permanently deletes the prayer from the library.")) return;
+        dbService.deletePrayer(selected.getId());
+        allPrayers.removeIf(prayer -> Objects.equals(prayer.getId(), selected.getId()));
+        refreshPrayerCategoryFilter();
+    }
+
+    private void deletePrayersInSelectedCategory() {
+        String category = prayerCategoryFilter == null ? null : prayerCategoryFilter.getValue();
+        if (category == null || "[All Prayers]".equals(category)) {
+            showProjectionMessage(Alert.AlertType.INFORMATION, "Select a prayer category first. All Prayers cannot be deleted as a category.");
+            return;
+        }
+        List<Prayer> matches = allPrayers.stream().filter(prayer -> category.equals(prayer.getCategory())).toList();
+        if (matches.isEmpty()) return;
+        if (!confirmLibraryDeletion("Delete Prayers in Category", "Delete every prayer in '" + category + "'?",
+                "This permanently deletes " + matches.size() + " prayer(s) from the library.")) return;
+        matches.forEach(prayer -> dbService.deletePrayer(prayer.getId()));
+        Set<String> deletedIds = matches.stream().map(Prayer::getId).collect(java.util.stream.Collectors.toSet());
+        allPrayers.removeIf(prayer -> deletedIds.contains(prayer.getId()));
+        refreshPrayerCategoryFilter();
+    }
+
+    private void deleteSelectedText() {
+        TextSlide selected = textLibraryList.getSelectionModel().getSelectedItem();
+        if (selected == null) return;
+        if (!confirmLibraryDeletion("Delete Text", "Delete '" + selected.getTitle() + "'?",
+                "This permanently deletes the text from the library.")) return;
+        dbService.deleteText(selected.getId());
+        allTexts.removeIf(text -> Objects.equals(text.getId(), selected.getId()));
+    }
+
+    private boolean confirmLibraryDeletion(String title, String header, String detail) {
+        Alert confirmation = new Alert(Alert.AlertType.CONFIRMATION, detail, ButtonType.CANCEL, ButtonType.OK);
+        confirmation.setTitle(title);
+        confirmation.setHeaderText(header);
+        return confirmation.showAndWait().orElse(ButtonType.CANCEL) == ButtonType.OK;
+    }
+
+    private <T> void deleteSelectedLibraryItem(ListView<T> list, ObservableList<T> library,
+                                               String itemName, java.util.function.Consumer<T> cleanup) {
+        T selected = list == null ? null : list.getSelectionModel().getSelectedItem();
+        if (selected == null) return;
+        if (!confirmLibraryDeletion("Remove " + itemName, "Remove the selected " + itemName + "?",
+                "This removes it from the current PraiseView library list. The original file on disk will not be deleted.")) return;
+        library.remove(selected);
+        cleanup.accept(selected);
+    }
+
+    private <T> void clearLibrary(ObservableList<T> library, String libraryName,
+                                  java.util.function.Consumer<T> cleanup) {
+        if (library == null || library.isEmpty()) return;
+        if (!confirmLibraryDeletion("Clear " + libraryName, "Remove all " + libraryName + " from the list?",
+                "This removes " + library.size() + " item(s) from the current PraiseView library list. Original files on disk will not be deleted.")) return;
+        List<T> removed = new ArrayList<>(library);
+        library.clear();
+        removed.forEach(cleanup);
+    }
+
+    private void disposePptIfUnused(PptItem ppt) {
+        boolean stillQueued = serviceQueue.stream().anyMatch(item -> item.getContent() == ppt);
+        if (!stillQueued) ppt.dispose();
+    }
+
+    private void refreshPrayerCategoryFilter() {
+        if (prayerCategoryFilter == null) {
+            applyPrayerCategoryFilter();
+            return;
+        }
+        String previous = prayerCategoryFilter.getValue();
+        TreeSet<String> categories = new TreeSet<>();
+        for (Prayer prayer : allPrayers) {
+            if (prayer.getCategory() != null && !prayer.getCategory().isBlank()) categories.add(prayer.getCategory().trim());
+        }
+        List<String> values = new ArrayList<>();
+        values.add("[All Prayers]");
+        values.addAll(categories);
+        prayerCategoryFilter.getItems().setAll(values);
+        prayerCategoryFilter.setValue(values.contains(previous) ? previous : "[All Prayers]");
+        if (deletePrayerCategoryButton != null) {
+            deletePrayerCategoryButton.setDisable("[All Prayers]".equals(prayerCategoryFilter.getValue()));
+        }
+        applyPrayerCategoryFilter();
+    }
+
+    private void applyPrayerCategoryFilter() {
+        if (filteredPrayers == null) return;
+        String category = prayerCategoryFilter == null ? "[All Prayers]" : prayerCategoryFilter.getValue();
+        boolean allCategories = category == null || "[All Prayers]".equals(category);
+        filteredPrayers.setPredicate(prayer -> allCategories || category.equals(prayer.getCategory()));
+        if (deletePrayerCategoryButton != null) deletePrayerCategoryButton.setDisable(allCategories);
     }
 
     private void loadTexts() {
@@ -927,6 +1114,7 @@ public class MainController {
         TreeItem<String> root = getMassCategories(categories);
 
         songCategoryList.setRoot(root);
+        refreshSongLanguageFilter();
         // Update the category list
         //songCategoryList.setItems(FXCollections.observableArrayList(categories));
          
@@ -962,6 +1150,7 @@ public class MainController {
 
             TreeItem<String> massRoot = getMassCategories(updatedCategories);
             songCategoryList.setRoot(massRoot);
+            refreshSongLanguageFilter();
         });
     }
 
@@ -1047,6 +1236,24 @@ public class MainController {
         }
 
         return root;
+    }
+
+    private void refreshSongLanguageFilter() {
+        if (songLanguageFilter == null) return;
+        String previous = songLanguageFilter.getValue();
+        TreeSet<String> languages = allSongs.stream()
+                .map(Song::getLanguage)
+                .filter(language -> language != null && !language.isBlank())
+                .map(String::trim)
+                .collect(Collectors.toCollection(TreeSet::new));
+        List<String> options = new ArrayList<>();
+        options.add("[All Languages]");
+        options.addAll(languages);
+        songLanguageFilter.getItems().setAll(options);
+        songLanguageFilter.setValue(options.contains(previous) ? previous : "[All Languages]");
+        if (deleteSongLanguageButton != null) {
+            deleteSongLanguageButton.setDisable("[All Languages]".equals(songLanguageFilter.getValue()));
+        }
     }
     private static final List<String> MASS_PART_ORDER = List.of(
             "Entrance Hymn",
@@ -1484,11 +1691,8 @@ public class MainController {
             alert.show();
             return;
         }
-        if (!PraiseViewApp.hasConnectedStageExtension() && !BrowserProjectionServer.isAnyRunning()) {
-            Alert alert = new Alert(Alert.AlertType.WARNING,
-                    "No projection output is connected. Connect a Stage Extension or Browser Video Projection in the Projection Controller first.");
-            alert.setHeaderText("Connect a projection output first");
-            alert.showAndWait();
+        if (!hasAvailableProjectionTarget()) {
+            showProjectionModeChoice("No projection output is connected. Connect an extended display or run in Preview Mode on this screen.");
             return;
         }
         if (getCurrentQueueIndex() == -1) setCurrentQueueIndex(0);
@@ -1497,7 +1701,7 @@ public class MainController {
         // Update projection first, then mirror in preview
         ServiceItem item = serviceQueue.get(getCurrentQueueIndex());
 
-        ProjectionController proj = PraiseViewApp.getProjectionController();
+        ProjectionController proj = projectionControllerForStageControls();
         if (proj != null) {
             proj.showItem(item.getContent(), getCurrentSubItemIndex());
         }
@@ -1521,7 +1725,7 @@ public class MainController {
 
 
         // Update projection first, then mirror in preview
-        ProjectionController proj = PraiseViewApp.getProjectionController();
+        ProjectionController proj = projectionControllerForStageControls();
         if (proj != null) {
             proj.showItem(projectable, getCurrentSubItemIndex());
         }
@@ -1605,7 +1809,18 @@ public class MainController {
         ProjectionController proj = selectedOutput != null
                 && selectedOutput.getMode() == ProjectionOutputConfig.Mode.STAGE_EXTENSION
                 ? PraiseViewApp.getStageExtensionController(selectedOutput.getId()) : null;
-        if (proj == null) proj = PraiseViewApp.getProjectionController();
+        if (proj == null) proj = projectionControllerForStageControls();
+        if (proj != null && proj == localProjectionPreviewController && previewTheme != null) {
+            String signature = getPreviewBackgroundSignature(previewTheme) + "|" + previewTheme.getId()
+                    + "|" + previewTheme.getFontFamily() + "|" + previewTheme.getFontSize()
+                    + "|" + previewTheme.getTextColor() + "|" + previewTheme.getTextAlignment()
+                    + "|" + previewTheme.isShowTitle() + "|" + previewTheme.getTitleFontFamily()
+                    + "|" + previewTheme.getTitleFontSize() + "|" + previewTheme.getTitleTextColor();
+            if (!Objects.equals(signature, localProjectionPreviewThemeId)) {
+                proj.applyTheme(previewTheme);
+                localProjectionPreviewThemeId = signature;
+            }
+        }
         
         // --- Start: Clear and reset all content views and media players ---
         liveTextContentContainer.setVisible(false);
@@ -2021,7 +2236,7 @@ public class MainController {
             stageViewTitle.setVisible(false);
             stageViewTitle.setManaged(false);
         }
-        ProjectionController projectedOutput = PraiseViewApp.getProjectionController();
+        ProjectionController projectedOutput = projectionControllerForStageControls();
         Projectable item = projectedOutput == null ? null : projectedOutput.getCurrentProjectedItem();
         ServiceItem serviceItem = getCurrentQueueIndex() >= 0 && getCurrentQueueIndex() < serviceQueue.size()
                 ? serviceQueue.get(getCurrentQueueIndex()) : null;
@@ -2149,7 +2364,7 @@ public class MainController {
     private void updateBrowserStageFrame(ProjectionOutputConfig config) {
         if (config == null || livePreviewPane == null || liveItemImageView == null
                 || config.isBlankOnConnect()) return;
-        ProjectionController projectedOutput = PraiseViewApp.getProjectionController();
+        ProjectionController projectedOutput = projectionControllerForStageControls();
         Projectable currentItem = projectedOutput == null ? null : projectedOutput.getCurrentProjectedItem();
         if (currentItem == null && getCurrentQueueIndex() >= 0 && getCurrentQueueIndex() < serviceQueue.size()) {
             currentItem = serviceQueue.get(getCurrentQueueIndex()).getContent();
@@ -2195,7 +2410,7 @@ public class MainController {
     }
 
     private void publishBrowserProjectionStates() {
-        ProjectionController projectedOutput = PraiseViewApp.getProjectionController();
+        ProjectionController projectedOutput = projectionControllerForStageControls();
         ServiceItem queuedItem = getCurrentQueueIndex() >= 0 && getCurrentQueueIndex() < serviceQueue.size()
                 ? serviceQueue.get(getCurrentQueueIndex()) : null;
         for (ProjectionOutputConfig config : projectionOutputConfigs) {
@@ -2275,7 +2490,7 @@ public class MainController {
         }
 
         // Control projection media player
-        ProjectionController proj = PraiseViewApp.getProjectionController();
+        ProjectionController proj = projectionControllerForStageControls();
         if (proj != null) {
             proj.playPauseMedia(); // Changed to playPauseMedia
         }
@@ -2483,7 +2698,7 @@ public class MainController {
             return;
         }
 
-        ProjectionController proj = PraiseViewApp.getProjectionController();
+        ProjectionController proj = projectionControllerForStageControls();
         if (proj == null) {
             return;
         }
@@ -2510,7 +2725,7 @@ public class MainController {
             return;
         }
 
-        ProjectionController proj = PraiseViewApp.getProjectionController();
+        ProjectionController proj = projectionControllerForStageControls();
         if (proj == null) {
             return;
         }
@@ -2591,7 +2806,7 @@ public class MainController {
             return null;
         }
 
-        ProjectionController proj = PraiseViewApp.getProjectionController();
+        ProjectionController proj = projectionControllerForStageControls();
         if (proj == null) {
             return null;
         }
@@ -2663,7 +2878,7 @@ public class MainController {
         }
 
         // Control projection media player
-        ProjectionController proj = PraiseViewApp.getProjectionController();
+        ProjectionController proj = projectionControllerForStageControls();
         if (proj != null) {
             proj.seekMedia(seconds); // Changed to seekMedia
         }
@@ -2680,7 +2895,7 @@ public class MainController {
         ServiceItem currentItem = serviceQueue.get(getCurrentQueueIndex());
         Projectable currentProjectable = currentItem.getContent();
 
-        ProjectionController proj = PraiseViewApp.getProjectionController();
+        ProjectionController proj = projectionControllerForStageControls();
         int totalSubItems = proj == null
                 ? getProjectedSubItemCount(currentProjectable)
                 : proj.getCurrentProjectedItemSubItemCount();
@@ -2707,7 +2922,7 @@ public class MainController {
         ServiceItem currentItem = serviceQueue.get(getCurrentQueueIndex());
         Projectable currentProjectable = currentItem.getContent();
 
-        ProjectionController proj = PraiseViewApp.getProjectionController();
+        ProjectionController proj = projectionControllerForStageControls();
 
         if (getCurrentSubItemIndex() > 0) {
             setCurrentSubItemIndex(getCurrentSubItemIndex() - 1); // Move to previous sub-item (verse/page)
@@ -2754,7 +2969,7 @@ public class MainController {
     private void blackout() {
         stageBlackoutActive = true;
         stageClearActive = false;
-        ProjectionController proj = PraiseViewApp.getProjectionController();
+        ProjectionController proj = projectionControllerForStageControls();
         if (proj != null) {
             proj.blackout();
         }
@@ -2786,7 +3001,7 @@ public class MainController {
     private void clearScreen() {
         stageBlackoutActive = false;
         stageClearActive = true;
-        ProjectionController proj = PraiseViewApp.getProjectionController();
+        ProjectionController proj = projectionControllerForStageControls();
         if (proj != null) {
             proj.clear(); // This will now call showLogo() internally
         }
@@ -3545,10 +3760,11 @@ public class MainController {
                 getCurrentSubItemIndex(), stageBlackoutActive, stageClearActive);
         if (result.startsWith("Connected")) {
             activeProjectionConnections.add(selected.getId());
+            closeProjectionPreviewMode();
             projectionOutputList.refresh();
             Platform.runLater(this::updateCenterPreview);
         } else {
-            showProjectionMessage(Alert.AlertType.WARNING, result);
+            showProjectionModeChoice(result + "\n\nConnect the display when available, or use Preview Mode on this computer.");
         }
         updateProjectionOutputPaneStatus();
         projectionManagerStatusLabel.setText(result);
@@ -3582,7 +3798,10 @@ public class MainController {
             ProjectionOutputConfig firstConnected = stageExtensions.stream()
                     .filter(config -> PraiseViewApp.isStageExtensionConnected(config.getId()))
                     .findFirst().orElse(null);
-            if (firstConnected != null) projectionOutputList.getSelectionModel().select(firstConnected);
+                    if (firstConnected != null) {
+                        projectionOutputList.getSelectionModel().select(firstConnected);
+                        closeProjectionPreviewMode();
+                    }
             projectionOutputList.refresh();
             updateProjectionOutputPaneStatus();
             updateStageViewHeading();
@@ -3598,8 +3817,8 @@ public class MainController {
                         : "No projection output is configured. Add a Stage Extension or Browser Video Projection in the Projection Controller.")
                     : "No configured extendable screen could be restored. Connect the saved display or edit its Stage Extension configuration.\n\n"
                         + String.join("\n", failures);
-            showProjectionMessage(Alert.AlertType.WARNING, message);
             projectionManagerStatusLabel.setText(message);
+            showProjectionModeChoice(message);
         } else if (!failures.isEmpty()) {
             showProjectionMessage(Alert.AlertType.WARNING,
                     "Some configured projection displays could not be restored:\n\n" + String.join("\n", failures));
@@ -3631,10 +3850,15 @@ public class MainController {
         if (selected != null) {
             selected.setBlankOnConnect(true);
             persistProjectionConfigurations();
-            ProjectionController projection = PraiseViewApp.getProjectionController();
+            ProjectionController projection = projectionControllerForStageControls();
             Projectable item = projection == null ? null : projection.getCurrentProjectedItem();
             PraiseViewApp.setStageExtensionBlank(selected.getId(), true, currentActiveTheme,
                     item, getCurrentSubItemIndex(), stageBlackoutActive, stageClearActive);
+            if (localProjectionPreviewController != null && localProjectionPreviewStage != null
+                    && localProjectionPreviewStage.isShowing()
+                    && !PraiseViewApp.isStageExtensionConnected(selected.getId())) {
+                localProjectionPreviewController.blackout();
+            }
             publishBrowserProjectionStates();
             updateProjectionOutputPaneStatus();
             updateCenterPreview();
@@ -3647,13 +3871,22 @@ public class MainController {
         if (selected != null) {
             selected.setBlankOnConnect(false);
             persistProjectionConfigurations();
-            ProjectionController projection = PraiseViewApp.getProjectionController();
+            ProjectionController projection = projectionControllerForStageControls();
             Projectable item = projection == null ? null : projection.getCurrentProjectedItem();
             Theme outputTheme = availableThemes.stream()
                     .filter(theme -> Objects.equals(theme.getId(), selected.getThemeId()))
                     .findFirst().orElse(currentActiveTheme);
             PraiseViewApp.setStageExtensionBlank(selected.getId(), false, outputTheme,
                     item, getCurrentSubItemIndex(), stageBlackoutActive, stageClearActive);
+            if (localProjectionPreviewController != null && localProjectionPreviewStage != null
+                    && localProjectionPreviewStage.isShowing()
+                    && !PraiseViewApp.isStageExtensionConnected(selected.getId())) {
+                localProjectionPreviewController.applyTheme(outputTheme);
+                if (stageBlackoutActive) localProjectionPreviewController.blackout();
+                else if (stageClearActive) localProjectionPreviewController.clear();
+                else if (item != null) localProjectionPreviewController.showItem(item, getCurrentSubItemIndex());
+                else localProjectionPreviewController.clearScreen(true);
+            }
             publishBrowserProjectionStates();
             updateProjectionOutputPaneStatus();
             updateCenterPreview();
@@ -3662,6 +3895,24 @@ public class MainController {
 
     private ProjectionOutputConfig selectedProjectionOutput() {
         return projectionOutputList == null ? null : projectionOutputList.getSelectionModel().getSelectedItem();
+    }
+
+    private ProjectionController projectionControllerForStageControls() {
+        ProjectionOutputConfig selected = selectedProjectionOutput();
+        if (selected != null && selected.getMode() == ProjectionOutputConfig.Mode.STAGE_EXTENSION) {
+            ProjectionController selectedExtension = PraiseViewApp.getStageExtensionController(selected.getId());
+            if (selectedExtension != null) return selectedExtension;
+        }
+        ProjectionController connected = PraiseViewApp.getProjectionController();
+        if (connected != null) return connected;
+        if (localProjectionPreviewController != null && localProjectionPreviewStage != null
+                && localProjectionPreviewStage.isShowing()) return localProjectionPreviewController;
+        return null;
+    }
+
+    private boolean hasAvailableProjectionTarget() {
+        return PraiseViewApp.hasConnectedStageExtension() || BrowserProjectionServer.isAnyRunning()
+                || (localProjectionPreviewStage != null && localProjectionPreviewStage.isShowing());
     }
 
     private void updateStageViewHeading() {
@@ -3904,6 +4155,251 @@ public class MainController {
         int candidate = 8765;
         while (used.contains(candidate) && candidate < 65535) candidate++;
         return candidate;
+    }
+
+    private void openProjectionPreview() {
+        if (localProjectionPreviewStage != null && localProjectionPreviewStage.isShowing()) {
+            updateCenterPreview();
+            localProjectionPreviewStage.toFront();
+            return;
+        }
+        try {
+            FXMLLoader loader = new FXMLLoader(getClass().getResource("/com/praiseview/view/projection-view.fxml"));
+            Parent root = loader.load();
+            localProjectionPreviewController = loader.getController();
+            localProjectionPreviewController.setMuteItemAudio(false);
+
+            Stage preview = new Stage();
+            preview.setTitle("PraiseView - Preview Mode");
+            preview.setScene(new Scene(root));
+            preview.setResizable(true);
+            Rectangle2D primaryBounds = Screen.getPrimary().getVisualBounds();
+            double width = Math.min(1100, primaryBounds.getWidth() * 0.72);
+            double height = Math.min(680, primaryBounds.getHeight() * 0.72);
+            width = Math.max(Math.min(640, primaryBounds.getWidth()), width);
+            height = Math.max(Math.min(360, primaryBounds.getHeight()), height);
+            preview.setWidth(width);
+            preview.setHeight(height);
+            preview.setX(primaryBounds.getMinX() + (primaryBounds.getWidth() - width) / 2);
+            preview.setY(primaryBounds.getMinY() + (primaryBounds.getHeight() - height) / 2);
+            preview.setOnHidden(event -> {
+                if (localProjectionPreviewController != null) localProjectionPreviewController.dispose();
+                localProjectionPreviewStage = null;
+                localProjectionPreviewController = null;
+                localProjectionPreviewThemeId = "";
+            });
+            localProjectionPreviewStage = preview;
+            preview.show();
+            ProjectionOutputConfig selected = selectedProjectionOutput();
+            Theme theme = selected == null ? currentActiveTheme : availableThemes.stream()
+                    .filter(value -> Objects.equals(value.getId(), selected.getThemeId()))
+                    .findFirst().orElse(currentActiveTheme);
+            if (theme != null) localProjectionPreviewController.applyTheme(theme);
+            Platform.runLater(this::updateCenterPreview);
+        } catch (Exception e) {
+            AppLogger.log("Could not open local projection preview: " + e.getMessage());
+            showProjectionMessage(Alert.AlertType.ERROR, "The projection preview window could not be opened.");
+        }
+    }
+
+    private void closeProjectionPreviewMode() {
+        if (localProjectionPreviewStage != null) localProjectionPreviewStage.close();
+    }
+
+    private void showProjectionModeChoice(String message) {
+        ButtonType connectButton = new ButtonType("Connect a Display", ButtonBar.ButtonData.OK_DONE);
+        ButtonType previewButton = new ButtonType("Run in Preview Mode", ButtonBar.ButtonData.APPLY);
+        Alert alert = new Alert(Alert.AlertType.WARNING);
+        alert.setTitle("Projection Output Unavailable");
+        alert.setHeaderText("Connect or preview locally");
+        alert.setContentText(message);
+        alert.getButtonTypes().setAll(connectButton, previewButton, ButtonType.CANCEL);
+        if (scene != null && scene.getWindow() != null) alert.initOwner(scene.getWindow());
+        alert.showAndWait().ifPresent(choice -> {
+            if (choice == previewButton) {
+                openProjectionPreview();
+                projectionManagerStatusLabel.setText("Preview Mode is active on this computer.");
+                if (!serviceQueue.isEmpty()) startProjection();
+            } else if (choice == connectButton) {
+                projectionManagerStatusLabel.setText("Select or configure a Stage Extension in the Projection Controller, then click Connect.");
+            }
+        });
+    }
+
+    @FXML
+    private void openLibraryManagement() {
+        Dialog<Void> dialog = new Dialog<>();
+        dialog.setTitle("Library Management");
+        dialog.setHeaderText("Select a library to review and delete content");
+        dialog.getDialogPane().getButtonTypes().add(ButtonType.CLOSE);
+        TabPane tabs = new TabPane();
+        tabs.getTabs().add(createSongManagementTab());
+        tabs.getTabs().add(createSimpleManagementTab("Prayers", allPrayers, Prayer::getTitle,
+                this::deletePrayerFromManagement, this::deletePrayerCategoryFromManagement));
+        tabs.getTabs().add(createSimpleManagementTab("Texts", allTexts, TextSlide::getTitle,
+                this::deleteTextFromManagement, null));
+        tabs.getTabs().add(createSimpleManagementTab("Images", imageLibrary, MediaItem::getTitle,
+                item -> deleteMediaFromManagement(item, imageLibrary, "image", ignored -> { }), null));
+        tabs.getTabs().add(createSimpleManagementTab("Videos", videoLibrary, MediaItem::getTitle,
+                item -> deleteMediaFromManagement(item, videoLibrary, "video", ignored -> { }), null));
+        tabs.getTabs().add(createSimpleManagementTab("Audio", audioLibrary, MediaItem::getTitle,
+                item -> deleteMediaFromManagement(item, audioLibrary, "audio item", ignored -> { }), null));
+        tabs.getTabs().add(createSimpleManagementTab("PowerPoint", pptLibrary, PptItem::getTitle,
+                item -> deleteMediaFromManagement(item, pptLibrary, "PowerPoint", this::disposePptIfUnused), null));
+        tabs.setPrefSize(700, 480);
+        dialog.getDialogPane().setContent(tabs);
+        if (scene != null && scene.getWindow() != null) dialog.initOwner(scene.getWindow());
+        dialog.showAndWait();
+    }
+
+    private Tab createSongManagementTab() {
+        ListView<Song> list = new ListView<>(allSongs);
+        list.setCellFactory(view -> new ListCell<>() {
+            @Override protected void updateItem(Song song, boolean empty) {
+                super.updateItem(song, empty);
+                setText(empty || song == null ? null : song.getTitle() + "   ·   "
+                        + Objects.toString(song.getLanguage(), "Unspecified language") + "   ·   "
+                        + Objects.toString(song.getCategory(), "Uncategorized"));
+            }
+        });
+        Button deleteSelected = new Button("Delete Selected Song");
+        deleteSelected.setOnAction(event -> {
+            Song song = list.getSelectionModel().getSelectedItem();
+            if (song != null) deleteSongFromManagement(song);
+        });
+        ComboBox<String> language = new ComboBox<>();
+        language.setPromptText("Select language");
+        Button deleteLanguage = new Button("Delete Songs in Language");
+        Runnable refreshLanguages = () -> language.getItems().setAll(allSongs.stream().map(Song::getLanguage)
+                .filter(value -> value != null && !value.isBlank()).map(String::trim)
+                .collect(Collectors.toCollection(TreeSet::new)));
+        refreshLanguages.run();
+        deleteLanguage.setOnAction(event -> {
+            String selected = language.getValue();
+            if (selected == null) return;
+            List<Song> matches = allSongs.stream().filter(song -> selected.equalsIgnoreCase(
+                    Objects.toString(song.getLanguage(), "").trim())).toList();
+            if (matches.isEmpty() || !confirmLibraryDeletion("Delete Songs by Language",
+                    "Delete every song in '" + selected + "'?", "This permanently deletes " + matches.size() + " song(s).")) return;
+            matches.forEach(song -> dbService.deleteSong(song.getId()));
+            Set<String> ids = matches.stream().map(Song::getId).collect(Collectors.toSet());
+            allSongs.removeIf(song -> ids.contains(song.getId()));
+            meaningSearchResults.removeIf(song -> ids.contains(song.getId()));
+            refreshLanguages.run(); refreshSongLanguageFilter(); refreshSongSearch();
+            language.setValue(null);
+        });
+        ComboBox<String> category = new ComboBox<>();
+        category.setPromptText("Select category");
+        Button deleteCategory = new Button("Delete Songs in Category");
+        Runnable refreshCategories = () -> {
+            TreeSet<String> categories = new TreeSet<>();
+            boolean others = false;
+            for (Song song : allSongs) {
+                if (song.getCategory() == null || song.getCategory().isBlank()) others = true;
+                else Arrays.stream(song.getCategory().split(",")).map(String::trim).forEach(categories::add);
+            }
+            if (others) categories.add("Others");
+            category.getItems().setAll(categories);
+        };
+        refreshCategories.run();
+        deleteCategory.setOnAction(event -> {
+            String selected = category.getValue();
+            if (selected == null) return;
+            List<Song> matches = allSongs.stream().filter(song -> "Others".equals(selected)
+                    ? song.getCategory() == null || song.getCategory().isBlank()
+                    : song.getCategory() != null && Arrays.stream(song.getCategory().split(","))
+                    .map(String::trim).anyMatch(selected::equals)).toList();
+            if (matches.isEmpty() || !confirmLibraryDeletion("Delete Songs in Category",
+                    "Delete every song in '" + selected + "'?", "This permanently deletes " + matches.size()
+                    + " song(s). Songs tagged in multiple categories will be deleted completely.")) return;
+            matches.forEach(song -> dbService.deleteSong(song.getId()));
+            Set<String> ids = matches.stream().map(Song::getId).collect(Collectors.toSet());
+            allSongs.removeIf(song -> ids.contains(song.getId()));
+            meaningSearchResults.removeIf(song -> ids.contains(song.getId()));
+            refreshCategories.run(); refreshLanguages.run(); refreshSongLanguageFilter(); refreshSongSearch();
+            category.setValue(null);
+        });
+        VBox content = new VBox(8, list, new HBox(8, deleteSelected), new HBox(8, language, deleteLanguage),
+                new HBox(8, category, deleteCategory));
+        VBox.setVgrow(list, Priority.ALWAYS);
+        return new Tab("Songs", content);
+    }
+
+    private <T> Tab createSimpleManagementTab(String name, ObservableList<T> items,
+            java.util.function.Function<T, String> title, java.util.function.Consumer<T> deleteOne,
+            java.util.function.Consumer<String> deleteCategory) {
+        ListView<T> list = new ListView<>(items);
+        list.setCellFactory(view -> new ListCell<>() {
+            @Override protected void updateItem(T item, boolean empty) {
+                super.updateItem(item, empty);
+                setText(empty || item == null ? null : Objects.toString(title.apply(item), "Untitled"));
+            }
+        });
+        Button deleteSelected = new Button("Delete Selected");
+        deleteSelected.setOnAction(event -> {
+            T selected = list.getSelectionModel().getSelectedItem();
+            if (selected != null) deleteOne.accept(selected);
+        });
+        VBox content = new VBox(8, list, deleteSelected);
+        VBox.setVgrow(list, Priority.ALWAYS);
+        if (deleteCategory != null) {
+            ComboBox<String> category = new ComboBox<>();
+            category.setPromptText("Select category");
+            Runnable refresh = () -> {
+                TreeSet<String> categories = new TreeSet<>();
+                for (T item : items) {
+                    String value = item instanceof Prayer prayer ? prayer.getCategory() : null;
+                    if (value != null && !value.isBlank()) categories.add(value.trim());
+                }
+                category.getItems().setAll(categories);
+            };
+            refresh.run();
+            Button deleteGroup = new Button("Delete Prayers in Category");
+            deleteGroup.setOnAction(event -> {
+                String selected = category.getValue();
+                if (selected != null) { deleteCategory.accept(selected); refresh.run(); category.setValue(null); }
+            });
+            content.getChildren().add(new HBox(8, category, deleteGroup));
+        }
+        return new Tab(name, content);
+    }
+
+    private void deletePrayerCategoryFromManagement(String category) {
+        List<Prayer> matches = allPrayers.stream().filter(prayer -> category.equals(prayer.getCategory())).toList();
+        if (matches.isEmpty() || !confirmLibraryDeletion("Delete Prayer Category", "Delete every prayer in '" + category + "'?",
+                "This permanently deletes " + matches.size() + " prayer(s).")) return;
+        matches.forEach(prayer -> dbService.deletePrayer(prayer.getId()));
+        Set<String> ids = matches.stream().map(Prayer::getId).collect(Collectors.toSet());
+        allPrayers.removeIf(prayer -> ids.contains(prayer.getId())); refreshPrayerCategoryFilter();
+    }
+
+    private void deleteSongFromManagement(Song song) {
+        if (!confirmLibraryDeletion("Delete Song", "Delete '" + song.getTitle() + "'?",
+                "This permanently deletes the song and its verses from the library.")) return;
+        dbService.deleteSong(song.getId());
+        allSongs.removeIf(item -> Objects.equals(item.getId(), song.getId()));
+        meaningSearchResults.removeIf(item -> Objects.equals(item.getId(), song.getId()));
+        refreshSongLanguageFilter(); refreshSongSearch();
+    }
+
+    private void deletePrayerFromManagement(Prayer prayer) {
+        if (!confirmLibraryDeletion("Delete Prayer", "Delete '" + prayer.getTitle() + "'?",
+                "This permanently deletes the prayer from the library.")) return;
+        dbService.deletePrayer(prayer.getId());
+        allPrayers.removeIf(item -> Objects.equals(item.getId(), prayer.getId())); refreshPrayerCategoryFilter();
+    }
+
+    private void deleteTextFromManagement(TextSlide slide) {
+        if (!confirmLibraryDeletion("Delete Text", "Delete '" + slide.getTitle() + "'?",
+                "This permanently deletes the text from the library.")) return;
+        dbService.deleteText(slide.getId()); allTexts.removeIf(item -> Objects.equals(item.getId(), slide.getId()));
+    }
+
+    private <T> void deleteMediaFromManagement(T item, ObservableList<T> library, String itemName,
+                                               java.util.function.Consumer<T> cleanup) {
+        if (!confirmLibraryDeletion("Remove " + itemName, "Remove the selected " + itemName + "?",
+                "This removes it from the current PraiseView list. The original file on disk will remain.")) return;
+        library.remove(item); cleanup.accept(item);
     }
 
     private void loadProjectionConfigurations() {
@@ -4385,7 +4881,7 @@ public class MainController {
     // Renamed from updateVersesList to updateSubItemList
     private void updateSubItemList(Projectable item) {
         ObservableList<SubItemDisplayItem> subItems = FXCollections.observableArrayList();
-        ProjectionController proj = PraiseViewApp.getProjectionController();
+        ProjectionController proj = projectionControllerForStageControls();
 
         if (item != null) {
             ProjectionOutputConfig selectedOutput = selectedProjectionOutput();
@@ -4501,6 +4997,7 @@ public class MainController {
 
     private void loadPrayers() {
         allPrayers.setAll(dbService.loadAllPrayers());
+        refreshPrayerCategoryFilter();
         prayerList.refresh(); // Explicitly refresh the ListView
     }
 
@@ -4559,6 +5056,36 @@ public class MainController {
             }
         });
     }
+
+    @FXML
+    private void reportAnIssue() {
+        Path logFile = AppLogger.getLogFilePath();
+        String fullPath = logFile == null ? "The log file path is unavailable."
+                : logFile.toAbsolutePath().toString();
+
+        Dialog<Void> dialog = new Dialog<>();
+        dialog.setTitle("Report an Issue");
+        dialog.setHeaderText("Attach the PraiseView log when you email support");
+        dialog.getDialogPane().getButtonTypes().add(ButtonType.CLOSE);
+
+        Label instructions = new Label("Attach this log file to your email and send it to fernandes.jason120@gmail.com:");
+        instructions.setWrapText(true);
+        TextField pathField = new TextField(fullPath);
+        pathField.setEditable(false);
+        pathField.setFocusTraversable(false);
+        Button copyPathButton = new Button("Copy Log Path");
+        copyPathButton.setOnAction(event -> {
+            ClipboardContent clipboardContent = new ClipboardContent();
+            clipboardContent.putString(fullPath);
+            Clipboard.getSystemClipboard().setContent(clipboardContent);
+            copyPathButton.setText("Path Copied");
+        });
+        VBox content = new VBox(10, instructions, pathField, copyPathButton);
+        content.setPrefWidth(520);
+        dialog.getDialogPane().setContent(content);
+        if (scene != null && scene.getWindow() != null) dialog.initOwner(scene.getWindow());
+        dialog.showAndWait();
+    }
      
     @FXML
     private void showDocumentation() {
@@ -4600,6 +5127,7 @@ public class MainController {
 
             String ipAddress = PhoneRemoteServer.findLocalIpAddress();
             int port = remoteServer.getPort();
+            AppLogger.log("Remote control QR address: ws://" + ipAddress + ":" + port + PhoneRemoteServer.PATH);
 
             controller.setConnectionDetails(ipAddress, port);
 

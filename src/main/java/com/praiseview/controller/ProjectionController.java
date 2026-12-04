@@ -963,6 +963,11 @@ public class ProjectionController {
         }
     }
 
+    /** Release all media players owned by this projection surface. */
+    public void dispose() {
+        _clearAllContentAndMedia();
+    }
+
     /**
      * Helper method to apply theme background to the projection root.
      * Separated to be reusable for showLogo.
