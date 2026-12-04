@@ -35,8 +35,12 @@
             <Menu text="Themes">
                 <MenuItem text="Theme Editor" onAction="#openThemeEditor"/>
             </Menu>
+            <Menu text="Library Management">
+                <MenuItem fx:id="libraryManagementMenuItem" text="Manage Library Content..." onAction="#openLibraryManagement"/>
+            </Menu>
             <Menu text="Help">
                 <MenuItem text="Documentation" onAction="#showDocumentation"/>
+                <MenuItem text="Report an Issue" onAction="#reportAnIssue"/>
                 <MenuItem text="Connect Phone" onAction="#handleConnectPhone"/> <!-- New menu item for connecting phone -->
                 <MenuItem fx:id="updateApplicationMenuItem" text="Update application" onAction="#checkForApplicationUpdate"/>
                 <MenuItem text="About" onAction="#showAbout"/>
@@ -247,7 +251,6 @@
                     <padding><Insets top="8" right="8" bottom="8" left="8"/></padding>
                     <HBox spacing="8">
                         <Button fx:id="openImageButton" text="📂 Open Images" HBox.hgrow="ALWAYS"/>
-                        <Button fx:id="clearImageButton" text="🗑️ Clear Images" HBox.hgrow="ALWAYS"/>
                     </HBox>
                     <ListView fx:id="imageList" VBox.vgrow="ALWAYS"/>
                 </VBox>
@@ -257,7 +260,6 @@
                     <padding><Insets top="8" right="8" bottom="8" left="8"/></padding>
                     <HBox spacing="8">
                         <Button fx:id="openVideoButton" text="🎬 Open Videos" HBox.hgrow="ALWAYS"/>
-                        <Button fx:id="clearVideoButton" text="🗑️ Clear Videos" HBox.hgrow="ALWAYS"/>
                     </HBox>
                     <ListView fx:id="videoList" VBox.vgrow="ALWAYS"/>
                 </VBox>
@@ -267,7 +269,6 @@
                     <padding><Insets top="8" right="8" bottom="8" left="8"/></padding>
                     <HBox spacing="8">
                         <Button fx:id="openAudioButton" text="🎵 Open Audio" HBox.hgrow="ALWAYS"/>
-                        <Button fx:id="clearAudioButton" text="🗑️ Clear Audio" HBox.hgrow="ALWAYS"/>
                     </HBox>
                     <ListView fx:id="audioList" VBox.vgrow="ALWAYS"/>
                 </VBox>
@@ -277,7 +278,6 @@
                     <padding><Insets top="8" right="8" bottom="8" left="8"/></padding>
                     <HBox spacing="8">
                         <Button fx:id="openPptButton" text="📊 Open PPTs" HBox.hgrow="ALWAYS"/>
-                        <Button fx:id="clearPptButton" text="🗑️ Clear PPTs" HBox.hgrow="ALWAYS"/>
                     </HBox>
                     <ListView fx:id="pptList" VBox.vgrow="ALWAYS"/>
                 </VBox>
@@ -321,7 +321,9 @@
                     <Button onAction="#copyBrowserProjectionUrl" accessibleText="Copy browser projection URL" minWidth="24" minHeight="24" prefWidth="24" prefHeight="24" style="-fx-padding: 4;"><graphic><SVGPath content="M6 6 L16 6 L16 18 L6 18 Z M3 15 L3 3 L13 3" style="-fx-fill: transparent; -fx-stroke: -fx-text-base-color; -fx-stroke-width: 1.8;"/></graphic><tooltip><Tooltip text="Copy browser projection URL"/></tooltip></Button>
                 </HBox>
                 <ListView fx:id="projectionOutputList" VBox.vgrow="ALWAYS"/>
-                <Label fx:id="projectionManagerStatusLabel" text="Output management controls" wrapText="true" style="-fx-font-size: 11px;"/>
+                <HBox spacing="5" alignment="TOP_LEFT">
+                    <Label fx:id="projectionManagerStatusLabel" text="Output management controls" wrapText="true" style="-fx-font-size: 11px;" HBox.hgrow="ALWAYS"/>
+                </HBox>
                 <VBox fx:id="browserViewerDetailsPane" spacing="3" visible="false" managed="false">
                     <Label text="Browser link (same network)" style="-fx-font-weight: bold;"/>
                     <TextArea fx:id="browserViewerUrlArea" editable="false" wrapText="true" prefRowCount="3" minHeight="64" maxHeight="90" promptText="Connect this Browser Video Projection to show its IP address and port here."/>
