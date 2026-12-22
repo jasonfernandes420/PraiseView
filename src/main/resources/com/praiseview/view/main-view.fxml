@@ -17,6 +17,7 @@
 
     <!-- Top Menu -->
     <top>
+        <VBox spacing="0">
         <MenuBar>
             <Menu text="File">
                 <MenuItem text="New Service" onAction="#newService"/>
@@ -46,6 +47,16 @@
                 <MenuItem text="About" onAction="#showAbout"/>
             </Menu>
         </MenuBar>
+            <HBox alignment="CENTER_RIGHT" spacing="10" style="-fx-padding: 5px 12px; -fx-background-color: derive(-fx-background, -8%);">
+                <Region HBox.hgrow="ALWAYS"/>
+                <Label text="License:" style="-fx-font-size: 11px;"/>
+                <Label fx:id="licenseStatusLabel" text="Not Licensed" style="-fx-font-size: 11px; -fx-font-weight: bold; -fx-text-fill: #ff8a80;"/>
+                <Button fx:id="manageLicenseButton" text="Enter License" onAction="#manageLicense" style="-fx-font-size: 11px; -fx-padding: 3px 9px;"/>
+                <Separator orientation="VERTICAL" />
+                <Label fx:id="librarySyncStatusLabel" text="Sync available with a parish license" style="-fx-font-size: 11px;" />
+                <Button text="Sync Library" onAction="#syncLibraryNow" style="-fx-font-size: 11px; -fx-padding: 3px 9px;" />
+            </HBox>
+        </VBox>
     </top>
 
         <!-- Main workspace: the library spans the planner and stage areas; the theme/controller column uses full height. -->

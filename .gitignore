@@ -5,4 +5,14 @@ target
 tmp
 praiseview.log
 themes.json
+
+# Local licensing registry and signing material (never commit)
+licensing/private/
+licensing/.dev.vars
+licensing/*.pem
+licensing/*.key
+licensing/*.secret
+licensing/node_modules/
+licensing/.wrangler/
+licensing/wrangler.toml
 PROJECTION_MANAGER_REQUIREMENTS.md

@@ -14,6 +14,8 @@ import com.praiseview.service.AudioInputDiscovery;
 import com.praiseview.service.FirstRunLibraryImportService;
 import com.praiseview.service.SongMeaningSearchService;
 import com.praiseview.service.UpdateService;
+import com.praiseview.service.LicenseService;
+import com.praiseview.service.LibrarySyncService;
 import com.praiseview.util.AppLogger;
 import com.praiseview.util.PowerAwakeService;
 import javafx.application.Platform;
@@ -100,6 +102,9 @@ public class MainController {
     @FXML private ImageView liveLogoImageView; // Added for logo in Stage View
     @FXML private Region projectionScreenStatusLight;
     @FXML private Label projectionScreenStatusLabel;
+    @FXML private Label licenseStatusLabel;
+    @FXML private Button manageLicenseButton;
+    @FXML private Label librarySyncStatusLabel;
 
     // New FXML elements for theme backgrounds in live preview
     @FXML private ImageView liveThemeBackgroundImageView;
@@ -213,6 +218,11 @@ public class MainController {
     private JsonService jsonService = new JsonService();
     private final ProjectionConfigurationService projectionConfigurationService = new ProjectionConfigurationService();
     private UpdateService updateService; // Declare UpdateService
+    private final LicenseService licenseService = new LicenseService();
+    private final LibrarySyncService librarySyncService = new LibrarySyncService(dbService, licenseService);
+    private Timeline licenseStatusTimeline;
+    private long lastLicenseRefreshAttemptMillis;
+    private boolean licenseRefreshInFlight;
 
     private ObservableList<Song> allSongs = FXCollections.observableArrayList();
     private FilteredList<Song> filteredSongs;
@@ -316,6 +326,21 @@ public class MainController {
     @FXML
     public void initialize() {
         AppLogger.log("MainController: Initializing...");
+        refreshLicenseStatus();
+        dbService.setLibraryChangeListener(librarySyncService::onLocalChange);
+        librarySyncService.setStatusListener(message -> Platform.runLater(() -> {
+            if (librarySyncStatusLabel != null) librarySyncStatusLabel.setText(message);
+            if ("Library synced".equals(message)) { loadSongs(); loadPrayers(); }
+        }));
+        librarySyncService.syncIfWeeklyDue();
+        refreshLicenseIfDue();
+        licenseStatusTimeline = new Timeline(new KeyFrame(Duration.minutes(1), event -> {
+            refreshLicenseStatus();
+            refreshLicenseIfDue();
+            librarySyncService.syncIfWeeklyDue();
+        }));
+        licenseStatusTimeline.setCycleCount(Timeline.INDEFINITE);
+        licenseStatusTimeline.play();
         AppLogger.log("MainController: currentSubItemList (before setup): " + (currentSubItemList != null ? "NOT NULL" : "NULL"));
 
         refreshProjectionScreenStatus();
@@ -3732,6 +3757,7 @@ public class MainController {
         ProjectionOutputConfig selected = selectedProjectionOutput();
         if (selected == null) return;
         if (selected.getMode() == ProjectionOutputConfig.Mode.BROWSER_VIDEO) {
+            if (!requireLicensedBrowserFeature("Browser Video Projection")) return;
             try {
                 int configuredPort = selected.getBrowserPort();
                 BrowserProjectionServer server = BrowserProjectionServer.start(selected);
@@ -4056,6 +4082,7 @@ public class MainController {
 
     @FXML
     private void startYoutubeStream() {
+        if (!requireLicensedBrowserFeature("Streaming")) return;
         ProjectionOutputConfig selected = selectedProjectionOutput();
         if (selected == null || selected.getMode() != ProjectionOutputConfig.Mode.BROWSER_VIDEO) {
             showProjectionMessage(Alert.AlertType.INFORMATION, "Select a Browser Video projection to stream to YouTube.");
@@ -4114,6 +4141,7 @@ public class MainController {
 
     @FXML
     private void openBrowserProjection() {
+        if (!requireLicensedBrowserFeature("Browser Video Projection")) return;
         ProjectionOutputConfig selected = selectedProjectionOutput();
         if (selected == null || selected.getMode() != ProjectionOutputConfig.Mode.BROWSER_VIDEO) {
             showProjectionMessage(Alert.AlertType.INFORMATION, "Select a Browser Video Projection first.");
@@ -4131,6 +4159,7 @@ public class MainController {
 
     @FXML
     private void copyBrowserProjectionUrl() {
+        if (!requireLicensedBrowserFeature("Browser Video Projection")) return;
         ProjectionOutputConfig selected = selectedProjectionOutput();
         if (selected == null || selected.getMode() != ProjectionOutputConfig.Mode.BROWSER_VIDEO) {
             showProjectionMessage(Alert.AlertType.INFORMATION, "Select a Browser Video Projection first.");
@@ -4746,9 +4775,119 @@ public class MainController {
         return Integer.toString(value);
     }
 
+    @FXML
+    private void manageLicense() {
+        LicenseService.Status status = licenseService.status();
+        if (status.permitsLicensedFeatures()) {
+            ButtonType releaseButton = new ButtonType("Release this computer", ButtonBar.ButtonData.OTHER);
+            Alert details = new Alert(Alert.AlertType.INFORMATION, "", releaseButton, ButtonType.CLOSE);
+            details.setTitle("PraiseView License");
+            details.setHeaderText("Licensed to " + status.parishName());
+            details.setContentText(status.message() + (status.graceUntil() == null ? "" :
+                    "\n\nOffline grace ends: " + status.graceUntil().toString()));
+            if (details.showAndWait().orElse(ButtonType.CLOSE) == releaseButton) {
+                Alert confirm = new Alert(Alert.AlertType.CONFIRMATION,
+                        "This will release this computer's installation slot. You will need a free slot to activate it again.",
+                        ButtonType.CANCEL, ButtonType.OK);
+                confirm.setTitle("Release License Installation");
+                confirm.setHeaderText("Release this computer?");
+                if (confirm.showAndWait().orElse(ButtonType.CANCEL) == ButtonType.OK) {
+                    java.util.concurrent.CompletableFuture.runAsync(() -> {
+                        try {
+                            licenseService.releaseCurrentInstallation();
+                            Platform.runLater(this::refreshLicenseStatus);
+                        } catch (Exception e) {
+                            Platform.runLater(() -> showProjectionMessage(Alert.AlertType.ERROR, e.getMessage()));
+                        }
+                    });
+                }
+            }
+            return;
+        }
+
+        TextInputDialog dialog = new TextInputDialog();
+        dialog.setTitle("Activate PraiseView");
+        dialog.setHeaderText("Enter your parish license code");
+        dialog.setContentText("License code (XXXX-XXXX-XXXX-XXXX):");
+        dialog.showAndWait().map(String::trim).filter(code -> !code.isBlank()).ifPresent(code -> {
+            if (licenseStatusLabel != null) {
+                licenseStatusLabel.setText("Not Licensed");
+                licenseStatusLabel.setTooltip(new Tooltip("Checking license with PraiseView licensing service…"));
+            }
+            java.util.concurrent.CompletableFuture.runAsync(() -> {
+                try {
+                    licenseService.activate(code);
+                    Platform.runLater(() -> { refreshLicenseStatus(); librarySyncService.syncNow(); });
+                } catch (Exception e) {
+                    Platform.runLater(() -> {
+                        refreshLicenseStatus();
+                        showProjectionMessage(Alert.AlertType.ERROR, e.getMessage() == null
+                                ? "PraiseView could not activate this license. Check your internet connection and try again."
+                                : e.getMessage());
+                    });
+                }
+            });
+        });
+    }
+
+    private void refreshLicenseStatus() {
+        if (licenseStatusLabel == null) return;
+        LicenseService.Status status = licenseService.status();
+        boolean licensed = status.permitsLicensedFeatures();
+        if (!licensed) {
+            for (ProjectionOutputConfig config : projectionOutputConfigs) {
+                if (config.getMode() == ProjectionOutputConfig.Mode.BROWSER_VIDEO) {
+                    BrowserProjectionServer.stop(config.getId());
+                    activeProjectionConnections.remove(config.getId());
+                }
+            }
+            if (projectionOutputList != null) projectionOutputList.refresh();
+        }
+        licenseStatusLabel.setText(licensed ? "Licensed" : "Not Licensed");
+        licenseStatusLabel.setStyle("-fx-font-size: 11px; -fx-font-weight: bold; -fx-text-fill: "
+                + (status.state() == LicenseService.State.GRACE ? "#ffca64" : licensed ? "#7ee081" : "#ff8a80") + ";");
+        licenseStatusLabel.setTooltip(new Tooltip(status.message()));
+        dbService.setLibrarySyncEnabled(licensed);
+        if (licensed) dbService.prepareLibrarySyncForParish(licenseService.parishId());
+        if (librarySyncStatusLabel != null && !licensed) librarySyncStatusLabel.setText("Sync available with a parish license");
+        if (manageLicenseButton != null) manageLicenseButton.setText(licensed ? "License Details" : "Enter License");
+    }
+
+    @FXML
+    private void syncLibraryNow() { librarySyncService.syncNow(); }
+
+    private void refreshLicenseIfDue() {
+        long now = System.currentTimeMillis();
+        if (!licenseService.checkIsDue() || licenseRefreshInFlight || now - lastLicenseRefreshAttemptMillis < 60 * 60 * 1000L) return;
+        licenseRefreshInFlight = true;
+        lastLicenseRefreshAttemptMillis = now;
+        java.util.concurrent.CompletableFuture.runAsync(() -> {
+            try { licenseService.refreshIfDue(); }
+            catch (Exception e) { AppLogger.log("License refresh deferred: " + e.getMessage()); }
+            Platform.runLater(() -> {
+                licenseRefreshInFlight = false;
+                refreshLicenseStatus();
+            });
+        });
+    }
+
+    private boolean requireLicensedBrowserFeature(String featureName) {
+        if (licenseService.status().permitsLicensedFeatures()) return true;
+        showProjectionMessage(Alert.AlertType.INFORMATION,
+                featureName + " requires a parish license. Core projection remains available.");
+        manageLicense();
+        return false;
+    }
+
     private void showProjectionMessage(Alert.AlertType type, String message) {
-        Alert alert = new Alert(type, message, ButtonType.OK);
+        Alert alert = new Alert(type);
         alert.setHeaderText(null);
+        Label content = new Label(message == null ? "The request could not be completed." : message);
+        content.setWrapText(true);
+        content.setMaxWidth(480);
+        alert.getDialogPane().setContent(content);
+        alert.getDialogPane().setPrefWidth(540);
+        alert.setResizable(true);
         alert.showAndWait();
     }
 
