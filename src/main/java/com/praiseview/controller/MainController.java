@@ -73,6 +73,10 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.security.SecureRandom;
 import java.util.stream.Collectors;
@@ -5204,10 +5208,10 @@ public class MainController {
 
         Dialog<Void> dialog = new Dialog<>();
         dialog.setTitle("Report an Issue");
-        dialog.setHeaderText("Attach the PraiseView log when you email support");
+        dialog.setHeaderText("Save only the log entries for the dates you need");
         dialog.getDialogPane().getButtonTypes().add(ButtonType.CLOSE);
 
-        Label instructions = new Label("Attach this log file to your email and send it to fernandes.jason120@gmail.com:");
+        Label instructions = new Label("Choose a date range, save a smaller log file, then attach it to an email to fernandes.jason120@gmail.com. The default is today.");
         instructions.setWrapText(true);
         TextField pathField = new TextField(fullPath);
         pathField.setEditable(false);
@@ -5219,11 +5223,75 @@ public class MainController {
             Clipboard.getSystemClipboard().setContent(clipboardContent);
             copyPathButton.setText("Path Copied");
         });
-        VBox content = new VBox(10, instructions, pathField, copyPathButton);
+        DatePicker fromDate = new DatePicker(LocalDate.now());
+        DatePicker toDate = new DatePicker(LocalDate.now());
+        Button saveRangeButton = new Button("Save Selected Log");
+        Label exportStatus = new Label();
+        saveRangeButton.setOnAction(event -> {
+            if (logFile == null || !Files.isRegularFile(logFile)) {
+                exportStatus.setText("The log file could not be found.");
+                return;
+            }
+            LocalDate start = fromDate.getValue();
+            LocalDate end = toDate.getValue();
+            if (start == null || end == null || end.isBefore(start)) {
+                exportStatus.setText("Choose a valid date range. The end date must be on or after the start date.");
+                return;
+            }
+            FileChooser chooser = new FileChooser();
+            chooser.setTitle("Save PraiseView Log for Selected Dates");
+            chooser.setInitialFileName("praiseviewLog-" + start + "-" + end + ".log");
+            chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter("Log files", "*.log"));
+            Window owner = scene == null ? null : scene.getWindow();
+            File destination = owner == null ? chooser.showSaveDialog(null) : chooser.showSaveDialog(owner);
+            if (destination == null) return;
+            try {
+                int count = exportLogRange(logFile, destination.toPath(), start, end);
+                exportStatus.setText(count == 0 ? "No log entries were found for those dates. An empty file was saved."
+                        : "Saved " + count + " log entries to " + destination.getAbsolutePath());
+            } catch (IOException e) {
+                exportStatus.setText("Could not save the selected log: " + e.getMessage());
+            }
+        });
+        GridPane range = new GridPane();
+        range.setHgap(10);
+        range.setVgap(8);
+        range.addRow(0, new Label("From:"), fromDate, new Label("Through:"), toDate);
+        HBox actions = new HBox(8, saveRangeButton, copyPathButton);
+        VBox content = new VBox(10, instructions, range, actions, exportStatus,
+                new Label("Full log path (for troubleshooting):"), pathField);
         content.setPrefWidth(520);
         dialog.getDialogPane().setContent(content);
         if (scene != null && scene.getWindow() != null) dialog.initOwner(scene.getWindow());
         dialog.showAndWait();
+    }
+
+    private static int exportLogRange(Path source, Path destination, LocalDate start, LocalDate end) throws IOException {
+        if (source.toAbsolutePath().normalize().equals(destination.toAbsolutePath().normalize())) {
+            throw new IOException("Choose a different file name so the original log is not replaced.");
+        }
+        LocalDateTime from = start.atStartOfDay();
+        LocalDateTime until = end.plusDays(1).atStartOfDay();
+        DateTimeFormatter logTimestamp = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+        int exported = 0;
+        try (var reader = Files.newBufferedReader(source, StandardCharsets.UTF_8);
+             var writer = Files.newBufferedWriter(destination, StandardCharsets.UTF_8)) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                if (line.length() < 21 || line.charAt(0) != '[' || line.charAt(20) != ']') continue;
+                try {
+                    LocalDateTime timestamp = LocalDateTime.parse(line.substring(1, 20), logTimestamp);
+                    if (!timestamp.isBefore(from) && timestamp.isBefore(until)) {
+                        writer.write(line);
+                        writer.newLine();
+                        exported++;
+                    }
+                } catch (RuntimeException malformedTimestamp) {
+                    // Ignore lines that are not standard PraiseView log entries.
+                }
+            }
+        }
+        return exported;
     }
      
     @FXML
