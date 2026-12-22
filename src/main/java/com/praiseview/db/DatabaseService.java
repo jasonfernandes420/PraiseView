@@ -1,5 +1,6 @@
 package com.praiseview.db;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.praiseview.model.Prayer;
 import com.praiseview.model.Song;
 import com.praiseview.model.TextSlide;
@@ -12,8 +13,16 @@ import java.nio.file.Paths;
 import java.sql.*;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 
 public class DatabaseService {
+
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private volatile Runnable libraryChangeListener = () -> {};
+    private volatile boolean librarySyncEnabled;
+
+    public record PendingLibraryChange(long id, String itemType, String itemId, String payload, boolean deleted,
+                                       int baseRevision, String mutationId) {}
 
     private static final String DB_FILE_NAME = "praiseview.db";
     private static String DB_URL;
@@ -111,6 +120,12 @@ public class DatabaseService {
                 body TEXT
             )""");
 
+            stmt.execute("CREATE TABLE IF NOT EXISTS library_sync_state (item_type TEXT NOT NULL, item_id TEXT NOT NULL, remote_revision INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(item_type,item_id))");
+            stmt.execute("CREATE TABLE IF NOT EXISTS library_sync_outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, item_type TEXT NOT NULL, item_id TEXT NOT NULL, payload_json TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0, base_revision INTEGER NOT NULL, mutation_id TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)");
+            stmt.execute("CREATE TABLE IF NOT EXISTS library_sync_cursor (id INTEGER PRIMARY KEY CHECK(id=1), cursor INTEGER NOT NULL DEFAULT 0, last_pull_at TEXT, parish_id TEXT)");
+            try { stmt.execute("ALTER TABLE library_sync_cursor ADD COLUMN parish_id TEXT"); } catch (SQLException alreadyAdded) { /* Existing database already has this column. */ }
+            stmt.execute("INSERT OR IGNORE INTO library_sync_cursor (id,cursor) VALUES (1,0)");
+
             AppLogger.log("Database tables created or already exist.");
 
         } catch (Exception e) {
@@ -165,6 +180,7 @@ public class DatabaseService {
             }
             conn.commit(); // Commit transaction
             AppLogger.log("Song saved: " + song.getTitle());
+            queueLibraryChange("song", song.getId(), JSON.writeValueAsString(song), false);
 
         } catch (Exception e) {
             AppLogger.log("Error saving song " + song.getTitle() + ": " + e.getMessage());
@@ -243,6 +259,7 @@ public class DatabaseService {
                 pstmt.executeUpdate();
             }
             AppLogger.log("Prayer saved: " + prayer.getTitle());
+            queueLibraryChange("prayer", prayer.getId(), JSON.writeValueAsString(prayer), false);
         } catch (Exception e) {
             AppLogger.log("Error saving prayer " + prayer.getTitle() + ": " + e.getMessage());
             e.printStackTrace();
@@ -327,6 +344,7 @@ public class DatabaseService {
                 pstmt.executeUpdate();
             }
             conn.commit(); // Commit transaction
+            queueLibraryChange("song", songId, "{}", true);
             AppLogger.log("Song deleted: " + songId);
         } catch (Exception e) {
             AppLogger.log("Error deleting song " + songId + ": " + e.getMessage());
@@ -340,6 +358,7 @@ public class DatabaseService {
                 pstmt.setString(1, prayerId);
                 pstmt.executeUpdate();
             }
+            queueLibraryChange("prayer", prayerId, "{}", true);
             AppLogger.log("Prayer deleted: " + prayerId);
         } catch (Exception e) {
             AppLogger.log("Error deleting prayer " + prayerId + ": " + e.getMessage());
@@ -359,4 +378,81 @@ public class DatabaseService {
             e.printStackTrace();
         }
     }
+
+    public void setLibraryChangeListener(Runnable listener) { libraryChangeListener = listener == null ? () -> {} : listener; }
+
+    private void queueLibraryChange(String type, String id, String payload, boolean deleted) {
+        if (!librarySyncEnabled || librarySyncSuppressed.get()) return;
+        try (Connection conn = getConnection()) {
+            int base;
+            try (PreparedStatement q = conn.prepareStatement("SELECT COALESCE((SELECT remote_revision FROM library_sync_state WHERE item_type=? AND item_id=?),0) + (SELECT COUNT(*) FROM library_sync_outbox WHERE item_type=? AND item_id=?)")) {
+                q.setString(1,type); q.setString(2,id); q.setString(3,type); q.setString(4,id);
+                try (ResultSet rs=q.executeQuery()) { base=rs.next()?rs.getInt(1):0; }
+            }
+            try (PreparedStatement p=conn.prepareStatement("INSERT INTO library_sync_outbox(item_type,item_id,payload_json,deleted,base_revision,mutation_id) VALUES(?,?,?,?,?,?)")) {
+                p.setString(1,type); p.setString(2,id); p.setString(3,payload); p.setInt(4,deleted?1:0); p.setInt(5,base); p.setString(6,UUID.randomUUID().toString()); p.executeUpdate();
+            }
+            libraryChangeListener.run();
+        } catch (Exception e) { AppLogger.log("Library sync queueing failed; local save was kept: " + e.getMessage()); }
+    }
+
+    public List<PendingLibraryChange> pendingLibraryChanges(int limit) {
+        List<PendingLibraryChange> result=new ArrayList<>();
+        try (Connection c=getConnection(); PreparedStatement p=c.prepareStatement("SELECT id,item_type,item_id,payload_json,deleted,base_revision,mutation_id FROM library_sync_outbox ORDER BY id LIMIT ?")) {
+            p.setInt(1,limit); try(ResultSet rs=p.executeQuery()){ while(rs.next()) result.add(new PendingLibraryChange(rs.getLong(1),rs.getString(2),rs.getString(3),rs.getString(4),rs.getInt(5)!=0,rs.getInt(6),rs.getString(7))); }
+        } catch(Exception e){AppLogger.log("Could not read library sync queue: "+e.getMessage());}
+        return result;
+    }
+
+    public int pendingLibraryChangeCount() { return pendingLibraryChanges(Integer.MAX_VALUE).size(); }
+
+    public void acknowledgeLibraryChange(PendingLibraryChange change, int revision) {
+        try(Connection c=getConnection()) {
+            c.setAutoCommit(false);
+            try(PreparedStatement p=c.prepareStatement("INSERT INTO library_sync_state(item_type,item_id,remote_revision) VALUES(?,?,?) ON CONFLICT(item_type,item_id) DO UPDATE SET remote_revision=excluded.remote_revision")) {p.setString(1,change.itemType());p.setString(2,change.itemId());p.setInt(3,revision);p.executeUpdate();}
+            try(PreparedStatement p=c.prepareStatement("DELETE FROM library_sync_outbox WHERE id=?")){p.setLong(1,change.id());p.executeUpdate();}
+            try(PreparedStatement p=c.prepareStatement("UPDATE library_sync_outbox SET base_revision=? WHERE item_type=? AND item_id=? AND id=(SELECT MIN(id) FROM library_sync_outbox WHERE item_type=? AND item_id=?)")){p.setInt(1,revision);p.setString(2,change.itemType());p.setString(3,change.itemId());p.setString(4,change.itemType());p.setString(5,change.itemId());p.executeUpdate();}
+            c.commit();
+        }catch(Exception e){AppLogger.log("Could not acknowledge library sync: "+e.getMessage());}
+    }
+
+    public long librarySyncCursor() { try(Connection c=getConnection();Statement s=c.createStatement();ResultSet r=s.executeQuery("SELECT cursor FROM library_sync_cursor WHERE id=1")){return r.next()?r.getLong(1):0;}catch(Exception e){return 0;} }
+    public void prepareLibrarySyncForParish(String parishId) {
+        if(parishId==null||parishId.isBlank()) return;
+        try(Connection c=getConnection()) {
+            c.setAutoCommit(false);
+            String current=null;
+            try(Statement s=c.createStatement();ResultSet r=s.executeQuery("SELECT parish_id FROM library_sync_cursor WHERE id=1")){if(r.next())current=r.getString(1);}
+            if(current!=null&&!current.equals(parishId)) {
+                try(Statement s=c.createStatement()){s.executeUpdate("DELETE FROM library_sync_outbox");s.executeUpdate("DELETE FROM library_sync_state");}
+            }
+            try(PreparedStatement p=c.prepareStatement("UPDATE library_sync_cursor SET parish_id=?,cursor=CASE WHEN parish_id IS NULL OR parish_id=? THEN cursor ELSE 0 END,last_pull_at=CASE WHEN parish_id IS NULL OR parish_id=? THEN last_pull_at ELSE NULL END WHERE id=1")){p.setString(1,parishId);p.setString(2,parishId);p.setString(3,parishId);p.executeUpdate();}
+            c.commit();
+        }catch(Exception e){AppLogger.log("Could not prepare library sync for parish: "+e.getMessage());}
+    }
+    public long librarySyncLastPullMillis() { try(Connection c=getConnection();Statement s=c.createStatement();ResultSet r=s.executeQuery("SELECT last_pull_at FROM library_sync_cursor WHERE id=1")){if(!r.next()||r.getString(1)==null)return 0;return java.sql.Timestamp.valueOf(r.getString(1)).getTime();}catch(Exception e){return 0;} }
+    public void setLibrarySyncCursor(long cursor) { try(Connection c=getConnection();PreparedStatement p=c.prepareStatement("UPDATE library_sync_cursor SET cursor=?,last_pull_at=CURRENT_TIMESTAMP WHERE id=1")){p.setLong(1,cursor);p.executeUpdate();}catch(Exception e){AppLogger.log("Could not save library sync cursor: "+e.getMessage());} }
+
+    public void applyRemoteChange(String type,String id,String payload,boolean deleted,int revision) throws Exception {
+        if(deleted) { if("song".equals(type)) deleteSongLocally(id); else deletePrayerLocally(id); }
+        else if("song".equals(type)) saveSongLocally(JSON.readValue(payload,Song.class));
+        else if("prayer".equals(type)) savePrayerLocally(JSON.readValue(payload,Prayer.class));
+        try(Connection c=getConnection();PreparedStatement p=c.prepareStatement("INSERT INTO library_sync_state(item_type,item_id,remote_revision) VALUES(?,?,?) ON CONFLICT(item_type,item_id) DO UPDATE SET remote_revision=excluded.remote_revision")){p.setString(1,type);p.setString(2,id);p.setInt(3,revision);p.executeUpdate();}
+    }
+
+    public void setLibrarySyncEnabled(boolean enabled) { librarySyncEnabled=enabled; }
+    public boolean hasPendingLibraryChange(String type,String id) { try(Connection c=getConnection();PreparedStatement p=c.prepareStatement("SELECT 1 FROM library_sync_outbox WHERE item_type=? AND item_id=? LIMIT 1")){p.setString(1,type);p.setString(2,id);try(ResultSet r=p.executeQuery()){return r.next();}}catch(Exception e){return false;} }
+    public boolean hasLibrarySyncState(String type,String id) { try(Connection c=getConnection();PreparedStatement p=c.prepareStatement("SELECT 1 FROM library_sync_state WHERE item_type=? AND item_id=? LIMIT 1")){p.setString(1,type);p.setString(2,id);try(ResultSet r=p.executeQuery()){return r.next();}}catch(Exception e){return false;} }
+    public void queueUnsyncedLibraryItems() {
+        if(!librarySyncEnabled) return;
+        try {
+            for(Song song:loadAllSongs()) if(!hasLibrarySyncState("song",song.getId())&&!hasPendingLibraryChange("song",song.getId())) queueLibraryChange("song",song.getId(),JSON.writeValueAsString(song),false);
+            for(Prayer prayer:loadAllPrayers()) if(!hasLibrarySyncState("prayer",prayer.getId())&&!hasPendingLibraryChange("prayer",prayer.getId())) queueLibraryChange("prayer",prayer.getId(),JSON.writeValueAsString(prayer),false);
+        } catch(Exception e) { AppLogger.log("Could not queue existing parish library items: "+e.getMessage()); }
+    }
+    private void saveSongLocally(Song song) throws Exception { boolean old=librarySyncSuppressed.get(); librarySyncSuppressed.set(true); try { saveSong(song); } finally {librarySyncSuppressed.set(old);} }
+    private void savePrayerLocally(Prayer prayer) throws Exception { boolean old=librarySyncSuppressed.get(); librarySyncSuppressed.set(true); try { savePrayer(prayer); } finally {librarySyncSuppressed.set(old);} }
+    private void deleteSongLocally(String id) throws Exception { boolean old=librarySyncSuppressed.get(); librarySyncSuppressed.set(true); try { deleteSong(id); } finally {librarySyncSuppressed.set(old);} }
+    private void deletePrayerLocally(String id) throws Exception { boolean old=librarySyncSuppressed.get(); librarySyncSuppressed.set(true); try { deletePrayer(id); } finally {librarySyncSuppressed.set(old);} }
+    private final ThreadLocal<Boolean> librarySyncSuppressed = ThreadLocal.withInitial(() -> false);
 }

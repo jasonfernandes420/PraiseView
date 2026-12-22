@@ -14,6 +14,8 @@ import com.praiseview.service.AudioInputDiscovery;
 import com.praiseview.service.FirstRunLibraryImportService;
 import com.praiseview.service.SongMeaningSearchService;
 import com.praiseview.service.UpdateService;
+import com.praiseview.service.LicenseService;
+import com.praiseview.service.LibrarySyncService;
 import com.praiseview.util.AppLogger;
 import com.praiseview.util.PowerAwakeService;
 import javafx.application.Platform;
@@ -71,6 +73,10 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.security.SecureRandom;
 import java.util.stream.Collectors;
@@ -100,6 +106,9 @@ public class MainController {
     @FXML private ImageView liveLogoImageView; // Added for logo in Stage View
     @FXML private Region projectionScreenStatusLight;
     @FXML private Label projectionScreenStatusLabel;
+    @FXML private Label licenseStatusLabel;
+    @FXML private Button manageLicenseButton;
+    @FXML private Label librarySyncStatusLabel;
 
     // New FXML elements for theme backgrounds in live preview
     @FXML private ImageView liveThemeBackgroundImageView;
@@ -213,6 +222,11 @@ public class MainController {
     private JsonService jsonService = new JsonService();
     private final ProjectionConfigurationService projectionConfigurationService = new ProjectionConfigurationService();
     private UpdateService updateService; // Declare UpdateService
+    private final LicenseService licenseService = new LicenseService();
+    private final LibrarySyncService librarySyncService = new LibrarySyncService(dbService, licenseService);
+    private Timeline licenseStatusTimeline;
+    private long lastLicenseRefreshAttemptMillis;
+    private boolean licenseRefreshInFlight;
 
     private ObservableList<Song> allSongs = FXCollections.observableArrayList();
     private FilteredList<Song> filteredSongs;
@@ -316,6 +330,21 @@ public class MainController {
     @FXML
     public void initialize() {
         AppLogger.log("MainController: Initializing...");
+        refreshLicenseStatus();
+        dbService.setLibraryChangeListener(librarySyncService::onLocalChange);
+        librarySyncService.setStatusListener(message -> Platform.runLater(() -> {
+            if (librarySyncStatusLabel != null) librarySyncStatusLabel.setText(message);
+            if ("Library synced".equals(message)) { loadSongs(); loadPrayers(); }
+        }));
+        librarySyncService.syncIfWeeklyDue();
+        refreshLicenseIfDue();
+        licenseStatusTimeline = new Timeline(new KeyFrame(Duration.minutes(1), event -> {
+            refreshLicenseStatus();
+            refreshLicenseIfDue();
+            librarySyncService.syncIfWeeklyDue();
+        }));
+        licenseStatusTimeline.setCycleCount(Timeline.INDEFINITE);
+        licenseStatusTimeline.play();
         AppLogger.log("MainController: currentSubItemList (before setup): " + (currentSubItemList != null ? "NOT NULL" : "NULL"));
 
         refreshProjectionScreenStatus();
@@ -3732,6 +3761,7 @@ public class MainController {
         ProjectionOutputConfig selected = selectedProjectionOutput();
         if (selected == null) return;
         if (selected.getMode() == ProjectionOutputConfig.Mode.BROWSER_VIDEO) {
+            if (!requireLicensedBrowserFeature("Browser Video Projection")) return;
             try {
                 int configuredPort = selected.getBrowserPort();
                 BrowserProjectionServer server = BrowserProjectionServer.start(selected);
@@ -4056,6 +4086,7 @@ public class MainController {
 
     @FXML
     private void startYoutubeStream() {
+        if (!requireLicensedBrowserFeature("Streaming")) return;
         ProjectionOutputConfig selected = selectedProjectionOutput();
         if (selected == null || selected.getMode() != ProjectionOutputConfig.Mode.BROWSER_VIDEO) {
             showProjectionMessage(Alert.AlertType.INFORMATION, "Select a Browser Video projection to stream to YouTube.");
@@ -4114,6 +4145,7 @@ public class MainController {
 
     @FXML
     private void openBrowserProjection() {
+        if (!requireLicensedBrowserFeature("Browser Video Projection")) return;
         ProjectionOutputConfig selected = selectedProjectionOutput();
         if (selected == null || selected.getMode() != ProjectionOutputConfig.Mode.BROWSER_VIDEO) {
             showProjectionMessage(Alert.AlertType.INFORMATION, "Select a Browser Video Projection first.");
@@ -4131,6 +4163,7 @@ public class MainController {
 
     @FXML
     private void copyBrowserProjectionUrl() {
+        if (!requireLicensedBrowserFeature("Browser Video Projection")) return;
         ProjectionOutputConfig selected = selectedProjectionOutput();
         if (selected == null || selected.getMode() != ProjectionOutputConfig.Mode.BROWSER_VIDEO) {
             showProjectionMessage(Alert.AlertType.INFORMATION, "Select a Browser Video Projection first.");
@@ -4746,9 +4779,119 @@ public class MainController {
         return Integer.toString(value);
     }
 
+    @FXML
+    private void manageLicense() {
+        LicenseService.Status status = licenseService.status();
+        if (status.permitsLicensedFeatures()) {
+            ButtonType releaseButton = new ButtonType("Release this computer", ButtonBar.ButtonData.OTHER);
+            Alert details = new Alert(Alert.AlertType.INFORMATION, "", releaseButton, ButtonType.CLOSE);
+            details.setTitle("PraiseView License");
+            details.setHeaderText("Licensed to " + status.parishName());
+            details.setContentText(status.message() + (status.graceUntil() == null ? "" :
+                    "\n\nOffline grace ends: " + status.graceUntil().toString()));
+            if (details.showAndWait().orElse(ButtonType.CLOSE) == releaseButton) {
+                Alert confirm = new Alert(Alert.AlertType.CONFIRMATION,
+                        "This will release this computer's installation slot. You will need a free slot to activate it again.",
+                        ButtonType.CANCEL, ButtonType.OK);
+                confirm.setTitle("Release License Installation");
+                confirm.setHeaderText("Release this computer?");
+                if (confirm.showAndWait().orElse(ButtonType.CANCEL) == ButtonType.OK) {
+                    java.util.concurrent.CompletableFuture.runAsync(() -> {
+                        try {
+                            licenseService.releaseCurrentInstallation();
+                            Platform.runLater(this::refreshLicenseStatus);
+                        } catch (Exception e) {
+                            Platform.runLater(() -> showProjectionMessage(Alert.AlertType.ERROR, e.getMessage()));
+                        }
+                    });
+                }
+            }
+            return;
+        }
+
+        TextInputDialog dialog = new TextInputDialog();
+        dialog.setTitle("Activate PraiseView");
+        dialog.setHeaderText("Enter your parish license code");
+        dialog.setContentText("License code (XXXX-XXXX-XXXX-XXXX):");
+        dialog.showAndWait().map(String::trim).filter(code -> !code.isBlank()).ifPresent(code -> {
+            if (licenseStatusLabel != null) {
+                licenseStatusLabel.setText("Not Licensed");
+                licenseStatusLabel.setTooltip(new Tooltip("Checking license with PraiseView licensing service…"));
+            }
+            java.util.concurrent.CompletableFuture.runAsync(() -> {
+                try {
+                    licenseService.activate(code);
+                    Platform.runLater(() -> { refreshLicenseStatus(); librarySyncService.syncNow(); });
+                } catch (Exception e) {
+                    Platform.runLater(() -> {
+                        refreshLicenseStatus();
+                        showProjectionMessage(Alert.AlertType.ERROR, e.getMessage() == null
+                                ? "PraiseView could not activate this license. Check your internet connection and try again."
+                                : e.getMessage());
+                    });
+                }
+            });
+        });
+    }
+
+    private void refreshLicenseStatus() {
+        if (licenseStatusLabel == null) return;
+        LicenseService.Status status = licenseService.status();
+        boolean licensed = status.permitsLicensedFeatures();
+        if (!licensed) {
+            for (ProjectionOutputConfig config : projectionOutputConfigs) {
+                if (config.getMode() == ProjectionOutputConfig.Mode.BROWSER_VIDEO) {
+                    BrowserProjectionServer.stop(config.getId());
+                    activeProjectionConnections.remove(config.getId());
+                }
+            }
+            if (projectionOutputList != null) projectionOutputList.refresh();
+        }
+        licenseStatusLabel.setText(licensed ? "Licensed" : "Not Licensed");
+        licenseStatusLabel.setStyle("-fx-font-size: 11px; -fx-font-weight: bold; -fx-text-fill: "
+                + (status.state() == LicenseService.State.GRACE ? "#ffca64" : licensed ? "#7ee081" : "#ff8a80") + ";");
+        licenseStatusLabel.setTooltip(new Tooltip(status.message()));
+        dbService.setLibrarySyncEnabled(licensed);
+        if (licensed) dbService.prepareLibrarySyncForParish(licenseService.parishId());
+        if (librarySyncStatusLabel != null && !licensed) librarySyncStatusLabel.setText("Sync available with a parish license");
+        if (manageLicenseButton != null) manageLicenseButton.setText(licensed ? "License Details" : "Enter License");
+    }
+
+    @FXML
+    private void syncLibraryNow() { librarySyncService.syncNow(); }
+
+    private void refreshLicenseIfDue() {
+        long now = System.currentTimeMillis();
+        if (!licenseService.checkIsDue() || licenseRefreshInFlight || now - lastLicenseRefreshAttemptMillis < 60 * 60 * 1000L) return;
+        licenseRefreshInFlight = true;
+        lastLicenseRefreshAttemptMillis = now;
+        java.util.concurrent.CompletableFuture.runAsync(() -> {
+            try { licenseService.refreshIfDue(); }
+            catch (Exception e) { AppLogger.log("License refresh deferred: " + e.getMessage()); }
+            Platform.runLater(() -> {
+                licenseRefreshInFlight = false;
+                refreshLicenseStatus();
+            });
+        });
+    }
+
+    private boolean requireLicensedBrowserFeature(String featureName) {
+        if (licenseService.status().permitsLicensedFeatures()) return true;
+        showProjectionMessage(Alert.AlertType.INFORMATION,
+                featureName + " requires a parish license. Core projection remains available.");
+        manageLicense();
+        return false;
+    }
+
     private void showProjectionMessage(Alert.AlertType type, String message) {
-        Alert alert = new Alert(type, message, ButtonType.OK);
+        Alert alert = new Alert(type);
         alert.setHeaderText(null);
+        Label content = new Label(message == null ? "The request could not be completed." : message);
+        content.setWrapText(true);
+        content.setMaxWidth(480);
+        alert.getDialogPane().setContent(content);
+        alert.getDialogPane().setPrefWidth(540);
+        alert.setResizable(true);
         alert.showAndWait();
     }
 
@@ -5065,10 +5208,10 @@ public class MainController {
 
         Dialog<Void> dialog = new Dialog<>();
         dialog.setTitle("Report an Issue");
-        dialog.setHeaderText("Attach the PraiseView log when you email support");
+        dialog.setHeaderText("Save only the log entries for the dates you need");
         dialog.getDialogPane().getButtonTypes().add(ButtonType.CLOSE);
 
-        Label instructions = new Label("Attach this log file to your email and send it to fernandes.jason120@gmail.com:");
+        Label instructions = new Label("Choose a date range, save a smaller log file, then attach it to an email to fernandes.jason120@gmail.com. The default is today.");
         instructions.setWrapText(true);
         TextField pathField = new TextField(fullPath);
         pathField.setEditable(false);
@@ -5080,11 +5223,75 @@ public class MainController {
             Clipboard.getSystemClipboard().setContent(clipboardContent);
             copyPathButton.setText("Path Copied");
         });
-        VBox content = new VBox(10, instructions, pathField, copyPathButton);
+        DatePicker fromDate = new DatePicker(LocalDate.now());
+        DatePicker toDate = new DatePicker(LocalDate.now());
+        Button saveRangeButton = new Button("Save Selected Log");
+        Label exportStatus = new Label();
+        saveRangeButton.setOnAction(event -> {
+            if (logFile == null || !Files.isRegularFile(logFile)) {
+                exportStatus.setText("The log file could not be found.");
+                return;
+            }
+            LocalDate start = fromDate.getValue();
+            LocalDate end = toDate.getValue();
+            if (start == null || end == null || end.isBefore(start)) {
+                exportStatus.setText("Choose a valid date range. The end date must be on or after the start date.");
+                return;
+            }
+            FileChooser chooser = new FileChooser();
+            chooser.setTitle("Save PraiseView Log for Selected Dates");
+            chooser.setInitialFileName("praiseviewLog-" + start + "-" + end + ".log");
+            chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter("Log files", "*.log"));
+            Window owner = scene == null ? null : scene.getWindow();
+            File destination = owner == null ? chooser.showSaveDialog(null) : chooser.showSaveDialog(owner);
+            if (destination == null) return;
+            try {
+                int count = exportLogRange(logFile, destination.toPath(), start, end);
+                exportStatus.setText(count == 0 ? "No log entries were found for those dates. An empty file was saved."
+                        : "Saved " + count + " log entries to " + destination.getAbsolutePath());
+            } catch (IOException e) {
+                exportStatus.setText("Could not save the selected log: " + e.getMessage());
+            }
+        });
+        GridPane range = new GridPane();
+        range.setHgap(10);
+        range.setVgap(8);
+        range.addRow(0, new Label("From:"), fromDate, new Label("Through:"), toDate);
+        HBox actions = new HBox(8, saveRangeButton, copyPathButton);
+        VBox content = new VBox(10, instructions, range, actions, exportStatus,
+                new Label("Full log path (for troubleshooting):"), pathField);
         content.setPrefWidth(520);
         dialog.getDialogPane().setContent(content);
         if (scene != null && scene.getWindow() != null) dialog.initOwner(scene.getWindow());
         dialog.showAndWait();
+    }
+
+    private static int exportLogRange(Path source, Path destination, LocalDate start, LocalDate end) throws IOException {
+        if (source.toAbsolutePath().normalize().equals(destination.toAbsolutePath().normalize())) {
+            throw new IOException("Choose a different file name so the original log is not replaced.");
+        }
+        LocalDateTime from = start.atStartOfDay();
+        LocalDateTime until = end.plusDays(1).atStartOfDay();
+        DateTimeFormatter logTimestamp = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+        int exported = 0;
+        try (var reader = Files.newBufferedReader(source, StandardCharsets.UTF_8);
+             var writer = Files.newBufferedWriter(destination, StandardCharsets.UTF_8)) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                if (line.length() < 21 || line.charAt(0) != '[' || line.charAt(20) != ']') continue;
+                try {
+                    LocalDateTime timestamp = LocalDateTime.parse(line.substring(1, 20), logTimestamp);
+                    if (!timestamp.isBefore(from) && timestamp.isBefore(until)) {
+                        writer.write(line);
+                        writer.newLine();
+                        exported++;
+                    }
+                } catch (RuntimeException malformedTimestamp) {
+                    // Ignore lines that are not standard PraiseView log entries.
+                }
+            }
+        }
+        return exported;
     }
      
     @FXML
