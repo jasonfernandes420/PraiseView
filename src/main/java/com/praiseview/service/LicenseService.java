@@ -3,6 +3,7 @@ package com.praiseview.service;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 
 import java.io.IOException;
 import java.math.BigInteger;
@@ -118,6 +119,72 @@ public final class LicenseService {
         return post("/v1/library/pull",body);
     }
 
+    public JsonNode listCloudServices() throws Exception {
+        ObjectNode body = MAPPER.createObjectNode();
+        body.put("receipt", readReceipt());
+        return post("/v1/services/list", body);
+    }
+
+    public JsonNode getCloudService(String serviceId) throws Exception {
+        ObjectNode body = MAPPER.createObjectNode();
+        body.put("receipt", readReceipt());
+        body.put("serviceId", serviceId);
+        return post("/v1/services/get", body);
+    }
+
+    public JsonNode saveCloudService(String serviceId, String revisionId, String name, long expectedRevision,
+                                     String snapshot, ArrayNode images) throws Exception {
+        ObjectNode body = MAPPER.createObjectNode();
+        body.put("receipt", readReceipt());
+        body.put("serviceId", serviceId);
+        body.put("revisionId", revisionId);
+        body.put("name", name);
+        body.put("expectedRevision", expectedRevision);
+        body.put("snapshot", snapshot);
+        body.set("images", images);
+        return post("/v1/services/save", body);
+    }
+
+    public void uploadCloudServiceImage(String serviceId, String revisionId, String sha256,
+                                        Path imageFile, String contentType) throws Exception {
+        String receipt = readReceipt();
+        if (receipt == null) throw new IOException("Activate a parish license before saving a cloud service.");
+        final int chunkBytes = 1_000_000;
+        byte[] image = Files.readAllBytes(imageFile);
+        int chunkCount = (image.length + chunkBytes - 1) / chunkBytes;
+        for (int chunkIndex = 0; chunkIndex < chunkCount; chunkIndex++) {
+            int start = chunkIndex * chunkBytes;
+            int end = Math.min(image.length, start + chunkBytes);
+            byte[] chunk = java.util.Arrays.copyOfRange(image, start, end);
+            HttpRequest request = HttpRequest.newBuilder(URI.create(WORKER_URL + "/v1/services/image/upload/"
+                            + serviceId + "/" + revisionId + "/" + sha256 + "/" + chunkIndex + "/" + chunkCount))
+                    .timeout(Duration.ofSeconds(45))
+                    .header("X-PraiseView-Receipt", receipt)
+                    .header("Content-Type", "application/octet-stream")
+                    .POST(HttpRequest.BodyPublishers.ofByteArray(chunk))
+                    .build();
+            HttpResponse<String> response = HTTP.send(request, HttpResponse.BodyHandlers.ofString());
+            ensureSuccess(response.statusCode(), response.body());
+        }
+    }
+
+    public byte[] downloadCloudServiceImage(String serviceId, String sha256) throws Exception {
+        ObjectNode body = MAPPER.createObjectNode();
+        body.put("receipt", readReceipt());
+        body.put("serviceId", serviceId);
+        body.put("sha256", sha256);
+        HttpRequest request = HttpRequest.newBuilder(URI.create(WORKER_URL + "/v1/services/image/download"))
+                .timeout(Duration.ofMinutes(2))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(MAPPER.writeValueAsString(body)))
+                .build();
+        HttpResponse<byte[]> response = HTTP.send(request, HttpResponse.BodyHandlers.ofByteArray());
+        if (response.statusCode() < 200 || response.statusCode() >= 300) {
+            ensureSuccess(response.statusCode(), new String(response.body(), StandardCharsets.UTF_8));
+        }
+        return response.body();
+    }
+
     private JsonNode post(String path, JsonNode body) throws Exception {
         HttpRequest request = HttpRequest.newBuilder(URI.create(WORKER_URL + path))
                 .timeout(Duration.ofSeconds(20))
@@ -127,18 +194,34 @@ public final class LicenseService {
         HttpResponse<String> response = HTTP.send(request, HttpResponse.BodyHandlers.ofString());
         JsonNode result = MAPPER.readTree(response.body());
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
-            String reason = result.path("error").asText("request_failed");
-            throw new IOException(switch (reason) {
-                case "invalid_license" -> "That license code was not recognized or is no longer active.";
-                case "installation_limit_reached" -> "This parish has used all available computer installations.";
-                case "invalid_receipt", "installation_not_active" -> "This computer's license could not be renewed. Activate it again or contact support.";
-                case "service_unavailable" -> serviceFailureMessage(result.path("diagnostic").asText("worker_internal_error"));
-                case "invalid_request" -> "The license request was rejected. Check that the code is in XXXX-XXXX-XXXX-XXXX format.";
-                case "library_conflict" -> "Another computer has a newer version of this library item. Your local copy is safe; sync stopped so it will not overwrite the parish copy.";
-                default -> "License request failed (HTTP " + response.statusCode() + ", " + reason + "). Check the Worker logs for details.";
-            });
+            throw new IOException(errorMessage(response.statusCode(), result));
         }
         return result;
+    }
+
+    private void ensureSuccess(int statusCode, String body) throws IOException {
+        if (statusCode >= 200 && statusCode < 300) return;
+        JsonNode result;
+        try { result = MAPPER.readTree(body); }
+        catch (Exception ignored) { result = MAPPER.createObjectNode(); }
+        throw new IOException(errorMessage(statusCode, result));
+    }
+
+    private static String errorMessage(int statusCode, JsonNode result) {
+        String reason = result.path("error").asText("request_failed");
+        return switch (reason) {
+            case "invalid_license" -> "That license code was not recognized or is no longer active.";
+            case "installation_limit_reached" -> "This parish has used all available computer installations.";
+            case "invalid_receipt", "installation_not_active" -> "This computer's license could not be renewed. Activate it again or contact support.";
+            case "service_unavailable" -> serviceFailureMessage(result.path("diagnostic").asText("worker_internal_error"));
+            case "invalid_request" -> "The license request was rejected. Check that the code is in XXXX-XXXX-XXXX-XXXX format.";
+            case "library_conflict" -> "Another computer has a newer version of this library item. Your local copy is safe; sync stopped so it will not overwrite the parish copy.";
+            case "service_conflict" -> "This cloud service was updated on another computer. Reload it before saving your changes.";
+            case "service_images_too_large" -> "The service images exceed the 25 MB cloud limit.";
+            case "invalid_image", "invalid_image_chunk", "invalid_image_manifest", "service_image_missing" -> "One of the service images could not be uploaded. Check that the image files still exist and try again.";
+            case "service_not_found" -> "That cloud service is no longer available. It may have expired or been removed.";
+            default -> "License or cloud service request failed (HTTP " + statusCode + ", " + reason + "). Check the connection and try again.";
+        };
     }
 
     private static String serviceFailureMessage(String diagnostic) {

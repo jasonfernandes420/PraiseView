@@ -16,6 +16,7 @@ import com.praiseview.service.SongMeaningSearchService;
 import com.praiseview.service.UpdateService;
 import com.praiseview.service.LicenseService;
 import com.praiseview.service.LibrarySyncService;
+import com.praiseview.service.CloudServiceClient;
 import com.praiseview.util.AppLogger;
 import com.praiseview.util.PowerAwakeService;
 import javafx.application.Platform;
@@ -61,6 +62,7 @@ import javafx.stage.Modality;
 import javafx.geometry.Rectangle2D;
 import javafx.stage.Screen;
 import javafx.stage.Stage;
+import javafx.stage.StageStyle;
 import javafx.stage.Window;
 import javafx.util.Duration;
 import lombok.Getter;
@@ -78,6 +80,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
 import java.security.SecureRandom;
 import java.util.stream.Collectors;
 
@@ -94,6 +97,7 @@ public class MainController {
 
     // Center: Stage View
     @FXML private StackPane livePreviewPane;
+    @FXML private HBox livePreviewAspectContainer;
     // FXML elements for mirroring projection content
     @FXML private VBox liveTextContentContainer;
     @FXML private Label stageViewTitle;
@@ -223,6 +227,7 @@ public class MainController {
     private final ProjectionConfigurationService projectionConfigurationService = new ProjectionConfigurationService();
     private UpdateService updateService; // Declare UpdateService
     private final LicenseService licenseService = new LicenseService();
+    private final CloudServiceClient cloudServiceClient = new CloudServiceClient(licenseService);
     private final LibrarySyncService librarySyncService = new LibrarySyncService(dbService, licenseService);
     private Timeline licenseStatusTimeline;
     private long lastLicenseRefreshAttemptMillis;
@@ -305,6 +310,11 @@ public class MainController {
     
     // Track currently loaded service file for Save functionality
     private File currentServiceFile = null;
+    private String currentCloudServiceId;
+    private String currentCloudServiceName;
+    private long currentCloudServiceRevision;
+    private long activeServiceGeneration;
+    private boolean cloudServiceSaveInProgress;
 
 
     // New method to initialize themes file path
@@ -348,6 +358,11 @@ public class MainController {
         AppLogger.log("MainController: currentSubItemList (before setup): " + (currentSubItemList != null ? "NOT NULL" : "NULL"));
 
         refreshProjectionScreenStatus();
+        if (livePreviewAspectContainer != null) {
+            livePreviewAspectContainer.widthProperty().addListener((observable, oldValue, newValue) -> resizeCenterPreviewPane());
+            livePreviewAspectContainer.heightProperty().addListener((observable, oldValue, newValue) -> resizeCenterPreviewPane());
+            Platform.runLater(this::resizeCenterPreviewPane);
+        }
         Screen.getScreens().addListener((ListChangeListener<Screen>) change ->
                 Platform.runLater(() -> {
                     refreshProjectionScreenStatus();
@@ -1828,6 +1843,60 @@ public class MainController {
         }
     }
 
+    private void resizeCenterPreviewPane() {
+        if (livePreviewPane == null || livePreviewAspectContainer == null) return;
+        ProjectionOutputConfig selectedOutput = selectedProjectionOutput();
+        ProjectionController proj = selectedOutput != null
+                && selectedOutput.getMode() == ProjectionOutputConfig.Mode.STAGE_EXTENSION
+                ? PraiseViewApp.getStageExtensionController(selectedOutput.getId()) : null;
+        if (proj == null) proj = projectionControllerForStageControls();
+        double projectionWidth = proj != null && proj.projectionRoot != null ? proj.projectionRoot.getWidth() : 0;
+        double projectionHeight = proj != null && proj.projectionRoot != null ? proj.projectionRoot.getHeight() : 0;
+        double aspectRatio = projectionWidth > 0 && projectionHeight > 0
+                ? projectionWidth / projectionHeight : 16.0 / 9.0;
+        double availableWidth = livePreviewAspectContainer.getWidth();
+        double availableHeight = livePreviewAspectContainer.getHeight();
+        if (availableWidth <= 0 || availableHeight <= 0) return;
+
+        double previewWidth = Math.min(availableWidth, availableHeight * aspectRatio);
+        double previewHeight = previewWidth / aspectRatio;
+        livePreviewPane.setMinSize(0, 0);
+        livePreviewPane.setPrefSize(previewWidth, previewHeight);
+        livePreviewPane.setMaxSize(previewWidth, previewHeight);
+
+        Theme previewTheme = selectedOutput == null ? currentActiveTheme : availableThemes.stream()
+                .filter(theme -> Objects.equals(theme.getId(), selectedOutput.getThemeId()))
+                .findFirst().orElse(currentActiveTheme);
+        if (previewTheme != null && projectionWidth > 0) {
+            resizeCenterPreviewContent(previewTheme, previewWidth / projectionWidth, previewWidth);
+        }
+    }
+
+    private void resizeCenterPreviewContent(Theme previewTheme, double scaleFactor, double previewWidth) {
+        if (liveTextContentContainer != null && liveTextContentContainer.isManaged()) {
+            double previewPadding = 50.0 * scaleFactor;
+            double previewAvailableWidth = Math.max(0, previewWidth - 2 * previewPadding);
+            liveTextContentContainer.setPadding(new Insets(previewPadding));
+            liveTextContentContainer.setPrefWidth(previewWidth);
+            liveTextContentContainer.setMaxWidth(previewWidth);
+            liveTextContentContainer.setMaxHeight(livePreviewPane.getHeight());
+            livePreviewText.setPrefWidth(previewAvailableWidth);
+            livePreviewText.setMaxWidth(previewAvailableWidth);
+            for (Node child : livePreviewText.getChildren()) {
+                if (child instanceof Text text) {
+                    text.setStyle(String.format("-fx-font-family: '%s'; -fx-font-size: %.1fpx; -fx-line-spacing: %.1fpx;",
+                            previewTheme.getFontFamily(), previewTheme.getFontSize() * scaleFactor,
+                            previewTheme.getLineSpacing() * scaleFactor));
+                }
+            }
+        }
+        if (stageViewTitle != null && stageViewTitle.isVisible()) {
+            stageViewTitle.setStyle(String.format("-fx-font-family: '%s'; -fx-font-size: %.1fpx; -fx-text-fill: %s;",
+                    previewTheme.getTitleFontFamily(), previewTheme.getTitleFontSize() * scaleFactor,
+                    previewTheme.getTitleTextColor()));
+        }
+    }
+
     // This method now mirrors the projection screen
     private void updateCenterPreview() {
         AppLogger.log("MainController: updateCenterPreview called.");
@@ -3109,6 +3178,10 @@ public class MainController {
             setCurrentQueueIndex(-1);
             setCurrentSubItemIndex(0);
             currentServiceFile = null; // Reset the loaded file reference
+            currentCloudServiceId = null;
+            currentCloudServiceName = null;
+            currentCloudServiceRevision = 0;
+            activeServiceGeneration++;
             clearScreen(); // Clear main preview as well
             updateWindowTitle(); // Update window title back to default
             AppLogger.log("New service created");
@@ -3186,6 +3259,10 @@ public class MainController {
                 serviceQueue.clear();
                 serviceQueue.addAll(loadedService);
                 currentServiceFile = file; // Track the loaded file for future saves
+                currentCloudServiceId = null;
+                currentCloudServiceName = null;
+                currentCloudServiceRevision = 0;
+                activeServiceGeneration++;
                 servicePlannerList.refresh();
                 setCurrentQueueIndex(-1);
                 setCurrentSubItemIndex(0);
@@ -3198,6 +3275,170 @@ public class MainController {
                 alert.show();
             }
         }
+    }
+
+    @FXML
+    private void saveServiceToCloud() {
+        if (cloudServiceSaveInProgress) return;
+        if (serviceQueue.isEmpty()) {
+            showProjectionMessage(Alert.AlertType.WARNING, "Cannot save an empty service. Add items first.");
+            return;
+        }
+        if (!licenseService.status().permitsLicensedFeatures()) {
+            showProjectionMessage(Alert.AlertType.INFORMATION, "Activate a parish license before saving services to the cloud.");
+            return;
+        }
+
+        boolean creatingCloudService = currentCloudServiceId == null;
+        String serviceId = creatingCloudService ? UUID.randomUUID().toString() : currentCloudServiceId;
+        long expectedRevision = creatingCloudService ? 0 : currentCloudServiceRevision;
+        String serviceName = currentCloudServiceName;
+        if (creatingCloudService) {
+            String suggestedName = currentServiceFile == null ? "Worship Service" : currentServiceFile.getName();
+            if (suggestedName.toLowerCase(Locale.ROOT).endsWith(".service")) {
+                suggestedName = suggestedName.substring(0, suggestedName.length() - ".service".length());
+            }
+            TextInputDialog dialog = new TextInputDialog(suggestedName);
+            dialog.setTitle("Save to Parish Cloud");
+            dialog.setHeaderText("Name this shared service");
+            dialog.setContentText("Service name:");
+            serviceName = dialog.showAndWait().map(String::trim).orElse("");
+            if (serviceName.isBlank()) return;
+        }
+
+        final String saveName = serviceName;
+        final long generation = activeServiceGeneration;
+        final List<ServiceItem> serviceSnapshot = new ArrayList<>(serviceQueue);
+        cloudServiceSaveInProgress = true;
+        Stage progress = showCloudProgress("Saving to Parish Cloud", "Saving the service and backing up its images…");
+        CompletableFuture.runAsync(() -> {
+            try {
+                CloudServiceClient.CloudServiceSummary saved = cloudServiceClient.save(
+                        serviceId, expectedRevision, saveName, serviceSnapshot);
+                Platform.runLater(() -> {
+                    cloudServiceSaveInProgress = false;
+                    progress.close();
+                    if (generation == activeServiceGeneration) {
+                        currentCloudServiceId = saved.id();
+                        currentCloudServiceName = saved.name();
+                        currentCloudServiceRevision = saved.revision();
+                        updateWindowTitle();
+                    }
+                    showProjectionMessage(Alert.AlertType.INFORMATION,
+                            "Saved “" + saved.name() + "” to the parish cloud. It is available to licensed computers until "
+                                    + saved.expiresAt() + ".");
+                });
+            } catch (Exception e) {
+                AppLogger.log("Cloud service save failed: " + e.getMessage());
+                Platform.runLater(() -> {
+                    cloudServiceSaveInProgress = false;
+                    progress.close();
+                    showProjectionMessage(Alert.AlertType.ERROR,
+                            e.getMessage() == null ? "Could not save the service to the parish cloud." : e.getMessage());
+                });
+            }
+        });
+    }
+
+    @FXML
+    private void loadServiceFromCloud() {
+        if (!licenseService.status().permitsLicensedFeatures()) {
+            showProjectionMessage(Alert.AlertType.INFORMATION, "Activate a parish license to open services from the cloud.");
+            return;
+        }
+        Stage progress = showCloudProgress("Opening Parish Cloud Service", "Fetching the parish service list…");
+        CompletableFuture.supplyAsync(() -> {
+            try { return cloudServiceClient.list(); }
+            catch (Exception e) { throw new java.util.concurrent.CompletionException(e); }
+        }).whenComplete((services, error) -> Platform.runLater(() -> {
+            progress.close();
+            if (error != null) {
+                Throwable cause = error.getCause() == null ? error : error.getCause();
+                showProjectionMessage(Alert.AlertType.ERROR,
+                        cause.getMessage() == null ? "Could not get the parish cloud service list." : cause.getMessage());
+                return;
+            }
+            if (services == null || services.isEmpty()) {
+                showProjectionMessage(Alert.AlertType.INFORMATION, "There are no unexpired services in the parish cloud.");
+                return;
+            }
+            ChoiceDialog<CloudServiceClient.CloudServiceSummary> dialog =
+                    new ChoiceDialog<>(services.get(0), services);
+            dialog.setTitle("Open Parish Cloud Service");
+            dialog.setHeaderText("Choose a service to load");
+            dialog.setContentText("Parish services:");
+            dialog.showAndWait().ifPresent(this::openCloudService);
+        }));
+    }
+
+    private void openCloudService(CloudServiceClient.CloudServiceSummary selected) {
+        Stage progress = showCloudProgress("Opening Parish Cloud Service", "Downloading the service and its images…");
+        CompletableFuture.supplyAsync(() -> {
+            try { return cloudServiceClient.load(selected.id()); }
+            catch (Exception e) { throw new java.util.concurrent.CompletionException(e); }
+        }).whenComplete((loaded, error) -> Platform.runLater(() -> {
+            progress.close();
+            if (error != null) {
+                Throwable cause = error.getCause() == null ? error : error.getCause();
+                showProjectionMessage(Alert.AlertType.ERROR,
+                        cause.getMessage() == null ? "Could not download the cloud service." : cause.getMessage());
+                return;
+            }
+            if (loaded.items().isEmpty()) {
+                showProjectionMessage(Alert.AlertType.WARNING, "The selected cloud service is empty.");
+                return;
+            }
+            serviceQueue.setAll(loaded.items());
+            currentServiceFile = null;
+            currentCloudServiceId = loaded.summary().id();
+            currentCloudServiceName = loaded.summary().name();
+            currentCloudServiceRevision = loaded.summary().revision();
+            activeServiceGeneration++;
+            servicePlannerList.refresh();
+            setCurrentQueueIndex(-1);
+            setCurrentSubItemIndex(0);
+            clearScreen();
+            updateWindowTitle();
+            sendServiceListToPhone();
+            long missingMedia = loaded.items().stream().map(ServiceItem::getContent)
+                    .filter(content -> {
+                        if (content instanceof MediaItem media && media.getMediaType() != MediaItem.MediaType.IMAGE) {
+                            return media.getFilePath() == null || !new File(media.getFilePath()).isFile();
+                        }
+                        if (content instanceof PptItem ppt) {
+                            return ppt.getOriginalFilePath() == null || !new File(ppt.getOriginalFilePath()).isFile();
+                        }
+                        return false;
+                    }).count();
+            String message = "Opened “" + loaded.summary().name() + "” from the parish cloud.";
+            if (missingMedia > 0) {
+                message += "\n\n" + missingMedia + " video, audio, or PowerPoint file(s) are not available on this computer. Those media files are not included in cloud services.";
+            }
+            showProjectionMessage(Alert.AlertType.INFORMATION, message);
+        }));
+    }
+
+    private Stage showCloudProgress(String title, String message) {
+        Stage progress = new Stage(StageStyle.UTILITY);
+        if (scene != null && scene.getWindow() != null) {
+            progress.initOwner(scene.getWindow());
+            progress.initModality(Modality.WINDOW_MODAL);
+        }
+        progress.setTitle(title);
+        progress.setResizable(false);
+        ProgressIndicator indicator = new ProgressIndicator();
+        indicator.setProgress(ProgressIndicator.INDETERMINATE_PROGRESS);
+        indicator.setPrefSize(46, 46);
+        Label status = new Label(message);
+        status.setWrapText(true);
+        status.setMaxWidth(330);
+        VBox content = new VBox(14, indicator, status);
+        content.setAlignment(javafx.geometry.Pos.CENTER);
+        content.setPadding(new Insets(24));
+        progress.setScene(new Scene(content));
+        progress.setOnCloseRequest(event -> event.consume());
+        progress.show();
+        return progress;
     }
 
     @FXML private void exportSongs() {
@@ -5152,6 +5393,8 @@ public class MainController {
             javafx.stage.Stage stage = (javafx.stage.Stage) scene.getWindow();
             if (currentServiceFile != null) {
                 stage.setTitle("PraiseView - " + currentServiceFile.getName());
+            } else if (currentCloudServiceName != null) {
+                stage.setTitle("PraiseView - Cloud: " + currentCloudServiceName);
             } else {
                 stage.setTitle("PraiseView");
             }

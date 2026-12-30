@@ -17,13 +17,16 @@
 
     <!-- Top Menu -->
     <top>
-        <VBox spacing="0">
-        <MenuBar>
+        <HBox spacing="0" alignment="CENTER_LEFT">
+        <MenuBar HBox.hgrow="ALWAYS" maxWidth="Infinity">
             <Menu text="File">
                 <MenuItem text="New Service" onAction="#newService"/>
                 <MenuItem text="Save Service" onAction="#saveService"/>
                 <MenuItem text="Save As Service" onAction="#saveServiceAs" />
                 <MenuItem text="Load Service" onAction="#importService"/>
+                <SeparatorMenuItem/>
+                <MenuItem text="Save to Parish Cloud..." onAction="#saveServiceToCloud"/>
+                <MenuItem text="Open Parish Cloud Service..." onAction="#loadServiceFromCloud"/>
                 <SeparatorMenuItem/>
                 <MenuItem text="Import Songs..." onAction="#importSongs"/>
                 <MenuItem text="Import Prayers..." onAction="#importPrayers"/>
@@ -47,8 +50,7 @@
                 <MenuItem text="About" onAction="#showAbout"/>
             </Menu>
         </MenuBar>
-            <HBox alignment="CENTER_RIGHT" spacing="10" style="-fx-padding: 5px 12px; -fx-background-color: derive(-fx-background, -8%);">
-                <Region HBox.hgrow="ALWAYS"/>
+            <HBox alignment="CENTER_RIGHT" spacing="10" style="-fx-padding: 4px 12px;">
                 <Label text="License:" style="-fx-font-size: 11px;"/>
                 <Label fx:id="licenseStatusLabel" text="Not Licensed" style="-fx-font-size: 11px; -fx-font-weight: bold; -fx-text-fill: #ff8a80;"/>
                 <Button fx:id="manageLicenseButton" text="Enter License" onAction="#manageLicense" style="-fx-font-size: 11px; -fx-padding: 3px 9px;"/>
@@ -56,14 +58,16 @@
                 <Label fx:id="librarySyncStatusLabel" text="Sync available with a parish license" style="-fx-font-size: 11px;" />
                 <Button text="Sync Library" onAction="#syncLibraryNow" style="-fx-font-size: 11px; -fx-padding: 3px 9px;" />
             </HBox>
-        </VBox>
+        </HBox>
     </top>
 
         <!-- Main workspace: the library spans the planner and stage areas; the theme/controller column uses full height. -->
     <center>
         <HBox spacing="0" alignment="TOP_LEFT" fillHeight="true">
             <VBox spacing="0" HBox.hgrow="ALWAYS" maxHeight="Infinity">
-                <HBox spacing="0" VBox.vgrow="ALWAYS" alignment="TOP_LEFT">
+                <SplitPane orientation="VERTICAL" dividerPositions="0.68" VBox.vgrow="ALWAYS">
+                    <items>
+                <HBox spacing="0" alignment="TOP_LEFT" minHeight="300">
 <VBox prefWidth="280" minWidth="220" spacing="8" HBox.hgrow="NEVER">
             <padding><Insets top="10" right="10" bottom="10" left="10"/></padding>
             <Label text="Mass Planner - Service Order" styleClass="header"/>
@@ -86,8 +90,9 @@
                             style="-fx-background-radius: 50%;"/>
                     <Label fx:id="projectionScreenStatusLabel" text="Checking projection screen..." style="-fx-font-size: 11px;"/>
                 </HBox>
-                <!-- The livePreviewPane will now contain its own title and textflow -->
-                <StackPane fx:id="livePreviewPane" style="-fx-background-color: #0f0f0f;" VBox.vgrow="ALWAYS" minHeight="220">
+                <!-- Keep the preview screen at the selected projection's aspect ratio. -->
+                <HBox fx:id="livePreviewAspectContainer" alignment="CENTER" minHeight="0" VBox.vgrow="ALWAYS">
+                <StackPane fx:id="livePreviewPane" style="-fx-background-color: #0f0f0f;" minWidth="0" minHeight="0">
                     <!-- Theme Background Image/Video (placed at the bottom) -->
                     <ImageView fx:id="liveThemeBackgroundImageView" fitWidth="${livePreviewPane.width}" fitHeight="${livePreviewPane.height}"
                                preserveRatio="true" visible="false" managed="false" StackPane.alignment="CENTER"/>
@@ -122,6 +127,7 @@
                         </image>
                     </ImageView>
                 </StackPane>
+                </HBox>
 
                 <!-- Projection Controls -->
                 <HBox alignment="CENTER" spacing="10" VBox.vgrow="NEVER">
@@ -211,7 +217,7 @@
             </VBox>
         </HBox>
                 </HBox>
-<TabPane prefHeight="220" minHeight="90">
+<TabPane prefHeight="280" minHeight="130">
             <Tab text="Songs">
                 <HBox spacing="8">
                     <padding><Insets top="8" right="8" bottom="8" left="8"/></padding>
@@ -294,6 +300,8 @@
                 </VBox>
             </Tab>
         </TabPane>
+                    </items>
+                </SplitPane>
             </VBox>
 <VBox prefWidth="300" minWidth="240" spacing="8" HBox.hgrow="NEVER" maxHeight="Infinity" style="-fx-padding: 8;">
             <VBox spacing="8" VBox.vgrow="ALWAYS">

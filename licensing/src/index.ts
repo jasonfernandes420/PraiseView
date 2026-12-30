@@ -22,6 +22,19 @@ type Parish = {
 };
 
 type Registry = { schemaVersion: number; parishes: Parish[] };
+type ServiceImage = { sha256: string; name: string; size: number; contentType: string };
+type CloudServiceRow = {
+  parish_id: string;
+  service_id: string;
+  name: string;
+  revision: number;
+  revision_id: string;
+  snapshot_json: string;
+  manifest_json: string;
+  created_at: string;
+  updated_at: string;
+  expires_at: string;
+};
 type ReceiptPayload = {
   iss: string;
   sub: string;
@@ -39,6 +52,12 @@ const encoder = new TextEncoder();
 const CHECK_INTERVAL_MS = 30 * 24 * 60 * 60 * 1000;
 const GRACE_PERIOD_MS = 30 * 24 * 60 * 60 * 1000;
 const DEFAULT_FEATURES = ["browser-video-projection", "streaming"];
+const SERVICE_RETENTION_DAYS = 45;
+const MAX_SERVICE_IMAGES = 64;
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+const IMAGE_CHUNK_BYTES = 1_000_000;
+const MAX_SERVICE_IMAGE_BYTES = 25 * 1024 * 1024;
+const MAX_SERVICE_SNAPSHOT_BYTES = 1_500_000;
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
@@ -53,6 +72,11 @@ export default {
       if (url.pathname === "/v1/license/release") return await release(request, env);
       if (url.pathname === "/v1/library/push") return await pushLibraryChange(request, env);
       if (url.pathname === "/v1/library/pull") return await pullLibraryChanges(request, env);
+      if (url.pathname === "/v1/services/list") return await listCloudServices(request, env);
+      if (url.pathname === "/v1/services/save") return await saveCloudService(request, env);
+      if (url.pathname === "/v1/services/get") return await getCloudService(request, env);
+      if (url.pathname === "/v1/services/image/download") return await downloadServiceImage(request, env);
+      if (url.pathname.startsWith("/v1/services/image/upload/")) return await uploadServiceImage(request, env, url);
       return json({ error: "not_found" }, 404);
     } catch (error) {
       const message = error instanceof Error ? error.message : "unknown error";
@@ -60,6 +84,9 @@ export default {
       console.error("License request failed", diagnostic, message);
       return json({ error: "service_unavailable", diagnostic }, 503);
     }
+  },
+  async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
+    await purgeExpiredCloudServices(env);
   },
 };
 
@@ -207,6 +234,233 @@ async function pullLibraryChanges(request: Request, env: Env): Promise<Response>
   const changes = rows.results ?? [];
   const nextCursor = changes.length ? changes[changes.length - 1].seq : cursor;
   return json({ changes: changes.map((row) => ({ cursor: row.seq, itemType: row.item_type, itemId: row.item_id, payload: row.payload_json, revision: row.revision, deleted: row.deleted === 1, updatedAt: row.updated_at })), nextCursor, hasMore: changes.length === 100 });
+}
+
+async function listCloudServices(request: Request, env: Env): Promise<Response> {
+  const body = await request.json().catch(() => null) as Record<string, unknown> | null;
+  if (!body || typeof body.receipt !== "string") return json({ error: "invalid_request" }, 400);
+  const auth = await activeReceipt(body.receipt, env);
+  if (auth instanceof Response) return auth;
+  const rows = await env.DB.prepare(
+    "SELECT service_id,name,revision,created_at,updated_at,expires_at FROM cloud_services WHERE parish_id = ? AND expires_at > ? ORDER BY updated_at DESC",
+  ).bind(auth.parishId, new Date().toISOString()).all<Pick<CloudServiceRow, "service_id" | "name" | "revision" | "created_at" | "updated_at" | "expires_at">>();
+  return json({ services: rows.results ?? [] });
+}
+
+async function uploadServiceImage(request: Request, env: Env, url: URL): Promise<Response> {
+  const parts = url.pathname.split("/");
+  const serviceId = parts[5] ?? "";
+  const revisionId = parts[6] ?? "";
+  const hash = parts[7] ?? "";
+  const chunkIndex = Number(parts[8]);
+  const chunkCount = Number(parts[9]);
+  if (parts.length !== 10 || !validUuid(serviceId) || !validUuid(revisionId) || !/^[a-f0-9]{64}$/i.test(hash)
+    || !Number.isInteger(chunkIndex) || !Number.isInteger(chunkCount) || chunkCount < 1 || chunkCount > 21
+    || chunkIndex < 0 || chunkIndex >= chunkCount) {
+    return json({ error: "invalid_request" }, 400);
+  }
+  const receipt = request.headers.get("X-PraiseView-Receipt");
+  const auth = await activeReceipt(receipt, env);
+  if (auth instanceof Response) return auth;
+  const size = Number(request.headers.get("Content-Length") ?? "0");
+  if (!request.body || !Number.isSafeInteger(size) || size < 1 || size > IMAGE_CHUNK_BYTES) return json({ error: "invalid_image_chunk" }, 400);
+  const bytes = await request.arrayBuffer();
+  if (bytes.byteLength !== size) return json({ error: "invalid_image_chunk" }, 400);
+  await env.DB.prepare(
+    "INSERT INTO cloud_service_image_chunks (parish_id,service_id,revision_id,image_sha256,chunk_index,chunk_count,chunk_data,uploaded_at) VALUES (?,?,?,?,?,?,?,?) " +
+    "ON CONFLICT(parish_id,service_id,revision_id,image_sha256,chunk_index) DO UPDATE SET chunk_count=excluded.chunk_count,chunk_data=excluded.chunk_data,uploaded_at=excluded.uploaded_at",
+  ).bind(auth.parishId, serviceId.toLowerCase(), revisionId.toLowerCase(), hash.toLowerCase(), chunkIndex, chunkCount,
+    bytes, new Date().toISOString()).run();
+  return json({ accepted: true, sha256: hash.toLowerCase(), chunkIndex, chunkCount, size });
+}
+
+async function saveCloudService(request: Request, env: Env): Promise<Response> {
+  const body = await request.json().catch(() => null) as Record<string, unknown> | null;
+  if (!body || typeof body.receipt !== "string" || !validUuid(body.serviceId) || !validUuid(body.revisionId)
+    || typeof body.name !== "string" || !validServiceName(body.name)
+    || !Number.isInteger(body.expectedRevision) || (body.expectedRevision as number) < 0
+    || typeof body.snapshot !== "string" || encoder.encode(body.snapshot).byteLength > MAX_SERVICE_SNAPSHOT_BYTES
+    || !Array.isArray(body.images) || body.images.length > MAX_SERVICE_IMAGES) return json({ error: "invalid_service" }, 400);
+  const auth = await activeReceipt(body.receipt, env);
+  if (auth instanceof Response) return auth;
+  let snapshotItems: unknown;
+  try { snapshotItems = JSON.parse(body.snapshot); } catch { return json({ error: "invalid_service_snapshot" }, 400); }
+  if (!Array.isArray(snapshotItems)) return json({ error: "invalid_service_snapshot" }, 400);
+
+  const images: ServiceImage[] = [];
+  const seenHashes = new Set<string>();
+  let totalImageBytes = 0;
+  for (const candidate of body.images) {
+    if (!candidate || typeof candidate !== "object") return json({ error: "invalid_image_manifest" }, 400);
+    const image = candidate as Record<string, unknown>;
+    if (typeof image.sha256 !== "string" || !/^[a-f0-9]{64}$/i.test(image.sha256)
+      || typeof image.name !== "string" || !validImageName(image.name)
+      || !Number.isSafeInteger(image.size) || (image.size as number) < 1 || (image.size as number) > MAX_IMAGE_BYTES
+      || typeof image.contentType !== "string" || !image.contentType.toLowerCase().startsWith("image/")) {
+      return json({ error: "invalid_image_manifest" }, 400);
+    }
+    const hash = image.sha256.toLowerCase();
+    if (seenHashes.has(hash)) return json({ error: "invalid_image_manifest" }, 400);
+    seenHashes.add(hash);
+    totalImageBytes += image.size as number;
+    images.push({ sha256: hash, name: image.name, size: image.size as number, contentType: image.contentType });
+  }
+  if (totalImageBytes > MAX_SERVICE_IMAGE_BYTES) return json({ error: "service_images_too_large" }, 413);
+  const referencedHashes = new Set<string>();
+  for (const item of snapshotItems) {
+    if (!item || typeof item !== "object") continue;
+    const content = (item as Record<string, unknown>).content;
+    if (!content || typeof content !== "object") continue;
+    const contentRecord = content as Record<string, unknown>;
+    const filePath = contentRecord.filePath;
+    if (typeof filePath !== "string" || !filePath.startsWith("praiseview-cloud-image:")) continue;
+    const hash = filePath.substring("praiseview-cloud-image:".length).toLowerCase();
+    if (contentRecord.mediaType !== "IMAGE" || !/^[a-f0-9]{64}$/.test(hash) || !seenHashes.has(hash)) {
+      return json({ error: "invalid_service_snapshot" }, 400);
+    }
+    referencedHashes.add(hash);
+  }
+  if (referencedHashes.size !== seenHashes.size) return json({ error: "invalid_service_snapshot" }, 400);
+
+  const serviceId = body.serviceId.toLowerCase();
+  const revisionId = body.revisionId.toLowerCase();
+  const expectedRevision = body.expectedRevision as number;
+  const current = await env.DB.prepare(
+    "SELECT parish_id,service_id,name,revision,revision_id,snapshot_json,manifest_json,created_at,updated_at,expires_at FROM cloud_services WHERE parish_id = ? AND service_id = ?",
+  ).bind(auth.parishId, serviceId).first<CloudServiceRow>();
+  if ((current?.revision ?? 0) !== expectedRevision) return json({ error: "service_conflict", currentRevision: current?.revision ?? 0 }, 409);
+
+  for (const image of images) {
+    const bytes = await readServiceImageChunks(env, auth.parishId, serviceId, revisionId, image);
+    if (!bytes || await sha256HexBytes(bytes) !== image.sha256) {
+      return json({ error: "service_image_missing", sha256: image.sha256 }, 400);
+    }
+  }
+
+  const createdAt = current?.created_at ?? new Date().toISOString();
+  const updatedAt = new Date().toISOString();
+  const expiresAtDate = new Date(updatedAt);
+  expiresAtDate.setUTCDate(expiresAtDate.getUTCDate() + SERVICE_RETENTION_DAYS);
+  const expiresAt = expiresAtDate.toISOString();
+  const nextRevision = expectedRevision + 1;
+  const result = await env.DB.prepare(
+    "INSERT INTO cloud_services (parish_id,service_id,name,revision,revision_id,snapshot_json,manifest_json,created_at,updated_at,expires_at,updated_by_installation) VALUES (?,?,?,?,?,?,?,?,?,?,?) " +
+    "ON CONFLICT(parish_id,service_id) DO UPDATE SET name=excluded.name,revision=excluded.revision,revision_id=excluded.revision_id,snapshot_json=excluded.snapshot_json,manifest_json=excluded.manifest_json,updated_at=excluded.updated_at,expires_at=excluded.expires_at,updated_by_installation=excluded.updated_by_installation WHERE cloud_services.revision = ?",
+  ).bind(auth.parishId, serviceId, body.name, nextRevision, revisionId, body.snapshot, JSON.stringify(images), createdAt,
+    updatedAt, expiresAt, auth.installationId, expectedRevision).run();
+  if ((result.meta.changes ?? 0) !== 1) {
+    await deleteServiceRevision(env, auth.parishId, serviceId, revisionId);
+    return json({ error: "service_conflict" }, 409);
+  }
+
+  if (current) await deleteServiceRevision(env, auth.parishId, serviceId, current.revision_id);
+  return json({ serviceId, name: body.name, revision: nextRevision, createdAt, updatedAt, expiresAt });
+}
+
+async function getCloudService(request: Request, env: Env): Promise<Response> {
+  const body = await request.json().catch(() => null) as Record<string, unknown> | null;
+  if (!body || typeof body.receipt !== "string" || !validUuid(body.serviceId)) return json({ error: "invalid_request" }, 400);
+  const auth = await activeReceipt(body.receipt, env);
+  if (auth instanceof Response) return auth;
+  const row = await env.DB.prepare(
+    "SELECT parish_id,service_id,name,revision,revision_id,snapshot_json,manifest_json,created_at,updated_at,expires_at FROM cloud_services WHERE parish_id = ? AND service_id = ? AND expires_at > ?",
+  ).bind(auth.parishId, body.serviceId.toLowerCase(), new Date().toISOString()).first<CloudServiceRow>();
+  if (!row) return json({ error: "service_not_found" }, 404);
+  return json({ serviceId: row.service_id, name: row.name, revision: row.revision, createdAt: row.created_at,
+    updatedAt: row.updated_at, expiresAt: row.expires_at, snapshot: row.snapshot_json, images: parseImageManifest(row.manifest_json) });
+}
+
+async function downloadServiceImage(request: Request, env: Env): Promise<Response> {
+  const body = await request.json().catch(() => null) as Record<string, unknown> | null;
+  if (!body || typeof body.receipt !== "string" || !validUuid(body.serviceId)
+    || typeof body.sha256 !== "string" || !/^[a-f0-9]{64}$/i.test(body.sha256)) return json({ error: "invalid_request" }, 400);
+  const auth = await activeReceipt(body.receipt, env);
+  if (auth instanceof Response) return auth;
+  const requestedHash = body.sha256.toLowerCase();
+  const row = await env.DB.prepare(
+    "SELECT parish_id,service_id,name,revision,revision_id,snapshot_json,manifest_json,created_at,updated_at,expires_at FROM cloud_services WHERE parish_id = ? AND service_id = ? AND expires_at > ?",
+  ).bind(auth.parishId, body.serviceId.toLowerCase(), new Date().toISOString()).first<CloudServiceRow>();
+  if (!row) return json({ error: "service_not_found" }, 404);
+  const image = parseImageManifest(row.manifest_json).find((entry) => entry.sha256 === requestedHash);
+  if (!image) return json({ error: "service_image_not_found" }, 404);
+  const bytes = await readServiceImageChunks(env, auth.parishId, row.service_id, row.revision_id, image);
+  if (!bytes || await sha256HexBytes(bytes) !== image.sha256) return json({ error: "service_image_missing" }, 503);
+  return new Response(bytes, { headers: {
+    "Content-Type": image.contentType,
+    "Content-Length": String(bytes.byteLength),
+    "Cache-Control": "no-store",
+    "X-PraiseView-SHA256": image.sha256,
+    "X-PraiseView-Image-Name": encodeURIComponent(image.name),
+  } });
+}
+
+async function purgeExpiredCloudServices(env: Env): Promise<void> {
+  const now = new Date().toISOString();
+  const rows = await env.DB.prepare(
+    "SELECT parish_id,service_id,revision,revision_id FROM cloud_services WHERE expires_at <= ? ORDER BY expires_at LIMIT 200",
+  ).bind(now).all<Pick<CloudServiceRow, "parish_id" | "service_id" | "revision" | "revision_id">>();
+  for (const row of rows.results ?? []) {
+    const result = await env.DB.prepare(
+      "DELETE FROM cloud_services WHERE parish_id = ? AND service_id = ? AND revision = ? AND expires_at <= ?",
+    ).bind(row.parish_id, row.service_id, row.revision, now).run();
+    if ((result.meta.changes ?? 0) === 1) {
+      await deleteServiceRevision(env, row.parish_id, row.service_id, row.revision_id);
+    }
+  }
+  await env.DB.prepare(
+    "DELETE FROM cloud_service_image_chunks WHERE uploaded_at < ? AND NOT EXISTS (SELECT 1 FROM cloud_services s WHERE s.parish_id = cloud_service_image_chunks.parish_id AND s.service_id = cloud_service_image_chunks.service_id AND s.revision_id = cloud_service_image_chunks.revision_id)",
+  ).bind(new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString()).run();
+}
+
+async function readServiceImageChunks(env: Env, parishId: string, serviceId: string, revisionId: string,
+                                     image: ServiceImage): Promise<Uint8Array | null> {
+  const expectedChunkCount = Math.ceil(image.size / IMAGE_CHUNK_BYTES);
+  const result = await env.DB.prepare(
+    "SELECT chunk_index,chunk_count,chunk_data FROM cloud_service_image_chunks WHERE parish_id = ? AND service_id = ? AND revision_id = ? AND image_sha256 = ? ORDER BY chunk_index",
+  ).bind(parishId, serviceId, revisionId, image.sha256).all<{
+    chunk_index: number;
+    chunk_count: number;
+    chunk_data: ArrayBuffer | Uint8Array;
+  }>();
+  const rows = result.results ?? [];
+  if (rows.length !== expectedChunkCount) return null;
+  const bytes = new Uint8Array(image.size);
+  let offset = 0;
+  for (let index = 0; index < rows.length; index++) {
+    const row = rows[index];
+    const chunk = row.chunk_data instanceof ArrayBuffer ? new Uint8Array(row.chunk_data) : new Uint8Array(row.chunk_data);
+    const expectedLength = index === rows.length - 1 ? image.size - offset : IMAGE_CHUNK_BYTES;
+    if (row.chunk_index !== index || row.chunk_count !== expectedChunkCount || chunk.length !== expectedLength) return null;
+    bytes.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return offset === image.size ? bytes : null;
+}
+
+async function deleteServiceRevision(env: Env, parishId: string, serviceId: string, revisionId: string): Promise<void> {
+  await env.DB.prepare("DELETE FROM cloud_service_image_chunks WHERE parish_id = ? AND service_id = ? AND revision_id = ?")
+    .bind(parishId, serviceId, revisionId).run();
+}
+
+function parseImageManifest(value: string): ServiceImage[] {
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    return Array.isArray(parsed) ? parsed.filter((item): item is ServiceImage => !!item && typeof item === "object"
+      && typeof (item as ServiceImage).sha256 === "string" && /^[a-f0-9]{64}$/i.test((item as ServiceImage).sha256)) : [];
+  } catch { return []; }
+}
+
+function validUuid(value: unknown): value is string {
+  return typeof value === "string" && /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(value);
+}
+
+function validServiceName(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0 && value.length <= 160 && !/[\r\n\0]/.test(value);
+}
+
+function validImageName(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= 240
+    && !/[\\/\r\n\0]/.test(value) && value !== "." && value !== "..";
 }
 
 async function remainingSlots(env: Env, parish: Parish): Promise<number> {
@@ -369,6 +623,11 @@ async function sha256Hex(value: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", encoder.encode(value));
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
+async function sha256HexBytes(value: ArrayBuffer | Uint8Array): Promise<string> {
+  const bytes = value instanceof ArrayBuffer ? value : value.slice().buffer as ArrayBuffer;
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
 function constantTimeEqual(a: string, b: string): boolean {
   if (a.length !== b.length) return false;
   let diff = 0;
@@ -378,4 +637,4 @@ function constantTimeEqual(a: string, b: string): boolean {
 function b64url(value: string): string { return btoa(unescape(encodeURIComponent(value))).replace(/=/g, "").replace(/\+/g, "-").replace(/\//g, "_"); }
 function b64urlBytes(bytes: Uint8Array): string { return btoa(String.fromCharCode(...bytes)).replace(/=/g, "").replace(/\+/g, "-").replace(/\//g, "_"); }
 function unb64url(value: string): Uint8Array { const binary = atob(value.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(value.length / 4) * 4, "=")); return Uint8Array.from(binary, (c) => c.charCodeAt(0)); }
-function json(value: unknown, status = 200): Response { return new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "Content-Type", "Access-Control-Allow-Methods": "GET,POST,OPTIONS" } }); }
+function json(value: unknown, status = 200): Response { return new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "Content-Type,X-PraiseView-Receipt", "Access-Control-Allow-Methods": "GET,POST,OPTIONS" } }); }
