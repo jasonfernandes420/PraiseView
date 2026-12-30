@@ -60,15 +60,15 @@ Cloud services let another licensed computer in the same parish open a saved ser
 
 1. Choose **File > Save to Parish Cloud...**.
 2. For a new cloud service, enter a name. If the current service was opened from the cloud, PraiseView updates that service.
-3. Wait for the confirmation that the service was saved.
+3. PraiseView shows a progress window while it saves the service and backs up its images. Wait for the confirmation that the service was saved.
 
 Service data and image files are included in the cloud copy. Each image can be up to 20 MiB, and all images in one service can total up to 25 MiB. Video, audio, and PowerPoint files are not uploaded; those entries continue to refer to files on the computer where they were added. Cloud services expire 45 days after their most recent save.
 
 === Open a Parish Cloud Service
 
 1. On a computer activated with a license for the same parish, choose **File > Open Parish Cloud Service...**.
-2. Select a service from the list. The listed update and expiry times help identify the copy you need.
-3. PraiseView downloads the service and its image files, then loads it into the service planner.
+2. Wait while PraiseView fetches the parish service list, then select a service. The listed update and expiry times help identify the copy you need.
+3. PraiseView shows progress while downloading the service and its image files, then loads it into the service planner.
 
 If another computer has updated a cloud service since you opened it, reload the latest copy before saving your changes. This avoids overwriting someone else’s newer service.
 
