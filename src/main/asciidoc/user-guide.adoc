@@ -25,7 +25,52 @@ image::../images/asidocs/interface-layout.png[Interface Layout, align=center]
 - **Left Panel**: Service Planner and current service order
 - **Center Panel**: Stage View, projection controls, and current item verses/pages
 - **Right Panel**: Themes above the Projection Controller; this column uses the full window height
-- **Bottom Library**: Songs, Prayers, Texts, Images, Videos, Audio, and PPT tabs, beneath the planner and Stage View only
+- **Bottom Library**: Songs, Prayers, Texts, Images, Videos, Audio, and PPT tabs, beneath the planner and Stage View only. Drag the divider above the library to give it more or less room.
+- **Top-right status**: License status and license controls, followed by library sync status and the **Sync Library** button
+
+== License and Library Sync
+
+PraiseView can activate a parish license on each authorized computer. A license enables Browser Video Projection and parish library sync. Local library editing remains available without a license.
+
+The same parish license also gives host computers access to parish cloud services. The phone remote continues to connect to the presenting computer over the local network.
+
+=== Activate PraiseView
+
+1. In the upper-right of the main window, click **Enter License**.
+2. Enter the license code provided by your parish and submit it while connected to the internet.
+3. When activation succeeds, the status changes to **Licensed**. The app also starts a library sync.
+
+The license is associated with this computer. The number of computers that can activate depends on the parish license. If activation fails, check the code and internet connection, then try again or contact the person who provided the license.
+
+=== View or Release an Activation
+
+When PraiseView is licensed, the button changes to **License Details**. Open it to view the parish and license status. Choose **Release this computer** and confirm to free this computer's activation slot. You will need an available slot to activate this computer again.
+
+=== Sync the Parish Library
+
+With a valid parish license, PraiseView syncs Songs and Prayers with the parish library. Local changes are saved first, then uploaded when a connection is available. PraiseView also checks for parish changes at startup when a week has passed since the last pull.
+
+Click **Sync Library** in the upper-right of the main window to request an immediate sync. The status beside it reports progress or why sync is unavailable. If the computer is offline or the service cannot be reached, changes remain saved locally and wait for a later retry. Without a license, local library editing still works, but parish sync is unavailable.
+
+If two licensed computers change the same item before syncing, PraiseView keeps the local copy and reports that the item needs review. Resolve the conflicting item with your parish administrator before relying on one version across computers.
+
+=== Save a Service to the Parish Cloud
+
+Cloud services let another licensed computer in the same parish open a saved service.
+
+1. Choose **File > Save to Parish Cloud...**.
+2. For a new cloud service, enter a name. If the current service was opened from the cloud, PraiseView updates that service.
+3. Wait for the confirmation that the service was saved.
+
+Service data and image files are included in the cloud copy. Each image can be up to 20 MiB, and all images in one service can total up to 25 MiB. Video, audio, and PowerPoint files are not uploaded; those entries continue to refer to files on the computer where they were added. Cloud services expire 45 days after their most recent save.
+
+=== Open a Parish Cloud Service
+
+1. On a computer activated with a license for the same parish, choose **File > Open Parish Cloud Service...**.
+2. Select a service from the list. The listed update and expiry times help identify the copy you need.
+3. PraiseView downloads the service and its image files, then loads it into the service planner.
+
+If another computer has updated a cloud service since you opened it, reload the latest copy before saving your changes. This avoids overwriting someone else’s newer service.
 
 == Creating a Service
 

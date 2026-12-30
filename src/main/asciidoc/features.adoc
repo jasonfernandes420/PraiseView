@@ -357,6 +357,17 @@ Reuse previously saved services:
 2. **Select file** - Choose .service file
 3. **Items restored** - All items and order are loaded
 
+==== Parish Cloud Services
+
+Licensed computers using the same parish license can share service plans:
+
+1. Choose **File > Save to Parish Cloud...** and name a new shared service, or update the cloud service currently open.
+2. Choose **File > Open Parish Cloud Service...** on another licensed computer to retrieve it.
+3. Image files in the service are backed up and restored automatically. Video, audio, and PowerPoint files stay on the computer where they were added.
+4. Cloud services expire 45 days after their most recent save.
+
+Cloud service updates use revisions so one computer cannot silently replace a newer copy. Reload the current copy after a conflict.
+
 ## Advanced Service Features
 
 - **Backup services** - Save copies to external drive

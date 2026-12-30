@@ -277,20 +277,26 @@ Do not paste real license codes or receipts into public issues, source code, or 
 4. Commit the change.
 5. The next Worker request reads the latest registry, and newly activated computers can use the added slots. Existing installation records remain active.
 
-## Deploy and use library sync
+## Deploy library sync and parish cloud services
 
-Library sync adds a second D1 migration. From the `licensing` folder, apply it to the live database and deploy the updated Worker:
+Library sync and parish cloud services use the existing D1 database; no R2 bucket or R2 subscription is required. From the `licensing` folder, apply all D1 migrations and deploy the Worker:
 
 ```powershell
 npm run db:migrate:remote
 npm run deploy
 ```
 
-Run the migration before testing sync in PraiseView. It adds a parish change log and a mutation marker while keeping existing tables and records.
+The D1 migrations add a parish change log, cloud service metadata, and chunked image storage while keeping existing tables and records. The Worker runs a daily cleanup that deletes cloud services and their images 45 days after the most recent save. On Cloudflare's Workers Free plan, D1 has a 500 MB per-database limit and a 2,000,000-byte maximum row size. PraiseView stores images in 1 MB chunks to stay below the row limit, caps each service at 25 MiB of images, each image at 20 MiB, and the service snapshot at 1.5 MB. Free-tier requests stop if daily D1 limits are exceeded; the service does not require upgrading to R2 or a paid storage product.
 
 With a valid parish license, PraiseView saves Songs and Prayers locally first, then tries to upload each change immediately. On the first sync for a parish, it pulls the parish library and queues any remaining local Songs and Prayers for upload. If the computer is offline or the Worker is unavailable, the local change stays saved and queued for retry. The app retries queued changes periodically and pulls parish changes at launch when a week has passed; **Sync Library** requests an immediate upload and download. Unlicensed computers can still edit their local libraries; cloud sync stays disabled.
 
 Simultaneous edits to one item are detected by revision. The local copy is kept and that item is not overwritten silently. A conflict resolution screen is not yet available; contact the administrator to reconcile that item before continuing. Other library edits remain usable locally.
+
+### Share a service between licensed computers
+
+Use **File > Save to Parish Cloud...** to create a parish-shared copy. When the current service was opened from the cloud, this command updates that cloud copy. **File > Open Parish Cloud Service...** lists unexpired services for the parish on the current license. A service can contain up to 64 image files, with a 20 MiB per-image limit and 25 MiB total image limit; its service snapshot can be up to 1.5 MB. Images are backed up and restored into the local PraiseView data folder. Video, audio, and PowerPoint files remain local file references and are not backed up.
+
+Cloud service revisions prevent one computer from silently overwriting a service that another computer has changed. Reload the latest cloud copy before editing and saving after a conflict. The phone remote remains a local connection to the presenting computer; it receives the current service list from that host.
 
 ## API reference
 
@@ -301,6 +307,10 @@ Simultaneous edits to one item are detected by revision. The local copy is kept 
 ### Pull parish library changes
 
 `POST /v1/library/pull` accepts a signed receipt and a numeric change cursor. The Worker returns up to 100 changes per page.
+
+### Parish cloud services
+
+`POST /v1/services/list` lists unexpired services for the receipt's parish. `POST /v1/services/get` returns a service snapshot and image manifest. Image uploads and downloads are authenticated against the same receipt. `POST /v1/services/save` commits a snapshot using an expected revision; image files must be uploaded first. Service records expire 45 days after their last save.
 
 ### Activate a computer
 
@@ -344,9 +354,10 @@ Use two computers activated with the same test parish. Apply the remote migratio
 4. Reconnect computer A and save another library item or click **Sync Library**. Confirm the pending offline item uploads. On computer B, click **Sync Library** and confirm it arrives.
 5. On an unlicensed computer, add and delete a local test item. Confirm local editing works and the header says sync requires a parish license.
 6. Edit the same item on both licensed computers before syncing either copy. Confirm local content remains available and PraiseView reports that the versions need review.
+7. On computer A, add an image to a test service and choose **File > Save to Parish Cloud...**. On computer B, choose **File > Open Parish Cloud Service...** and confirm the service and image load. Confirm video, audio, and PowerPoint entries are not uploaded.
 
 The current app detects concurrent edits and keeps local data, but does not yet provide a screen to choose which version wins. Use separate test item IDs for ordinary sync checks and reserve the final conflict step for a test parish.
 
 ## PraiseView customer test
 
-After deploying the updated Worker and building/running the updated PraiseView app, choose **Enter License** in the main window's upper-right status strip and enter the parish code. PraiseView creates a stable installation ID, activates online, verifies the signed receipt with its embedded public key, and stores only that receipt locally. The header changes to **Licensed** after activation. Reopen the app to confirm the status persists. To test another computer, use a different test installation; the sixth activation should be rejected when the parish allowance is five. Do not use production slots for a sixth-installation test.
+After deploying the updated Worker and building/running the updated PraiseView app, choose **Enter License** in the main window's upper-right menu row and enter the parish code. PraiseView creates a stable installation ID, activates online, verifies the signed receipt with its embedded public key, and stores only that receipt locally. The header changes to **Licensed** after activation. Reopen the app to confirm the status persists. To test another computer, use a different test installation; the sixth activation should be rejected when the parish allowance is five. Do not use production slots for a sixth-installation test.

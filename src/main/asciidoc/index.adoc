@@ -31,6 +31,7 @@ _Manage worship content seamlessly from one intuitive interface_
 -  **Phone Remote Control** - Control presentations from your Android mobile device
 -  **Theme System** - Customize the look and feel with custom backgrounds, fonts, and colors
 -  **Service Planning** - Create and manage service orders with drag-and-drop simplicity
+-  **Parish Cloud Services** - Save and open service plans across licensed computers, with image backups and 45-day retention
 -  **Projection Controller** - Manage named Stage Extension and Browser Video outputs with independent themes
 -  **Local Browser Projection** - Share a PIN-protected `/webview` page and optional camera/Companion video on the same network
 -  **YouTube Live Output** - Temporarily disabled while performance is being reworked
